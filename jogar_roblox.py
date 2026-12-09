@@ -1,0 +1,407 @@
+"""Jogador Autônomo para o Xadrez do Roblox (CHECKMATE!) — Ativado por F6.
+
+Como funciona:
+- Fica em espera no terminal. Ao apertar F6 (com o Roblox aberto):
+  1. Detecta automaticamente se o tabuleiro 8x8 do CHECKMATE! está na tela.
+  2. Identifica automaticamente se a IA está jogando de Brancas ou de Pretas.
+  3. Usa o seu cérebro PyTorch + Buscador Alfa-Beta + Aberturas ensinadas.
+  4. Acompanha os lances do adversário comparando o estado das 64 casas com os lances legais.
+  5. Para INSTANTANEAMENTE ao detectar xeque-mate, afogamento, empate, fim da tela ou F7.
+
+Dependências extras (Windows):
+    pip install mss opencv-python pyautogui keyboard
+"""
+import time
+from typing import Dict, List, Optional, Tuple
+
+import chess
+import cv2
+import numpy as np
+
+try:
+    import keyboard
+except ImportError:
+    keyboard = None
+
+try:
+    import mss
+except ImportError:
+    mss = None
+
+try:
+    import pyautogui
+    pyautogui.FAILSAFE = True
+    pyautogui.PAUSE = 0.04
+except ImportError:
+    pyautogui = None
+
+from buscador import escolher_melhor_lance
+from cerebro import carregar_ou_criar_cerebro
+from memoria import carregar_conhecimento
+
+# Profundidade da busca Alfa-Beta durante a partida (2 = instantâneo, 3 = mais forte)
+PROFUNDIDADE_BUSCA = 2
+INTERVALO_VERIFICACAO_SEG = 0.35
+
+
+def capturar_tela_bgr() -> np.ndarray:
+    """Captura o monitor principal em formato BGR (OpenCV)."""
+    if mss is None:
+        raise RuntimeError("Biblioteca 'mss' não instalada. Rode: pip install mss")
+    with mss.mss() as sct:
+        monitor = sct.monitors[1]
+        img = np.array(sct.grab(monitor))
+        return cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+
+
+def detectar_tabuleiro(img_bgr: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
+    """Localiza automaticamente o quadrado (x, y, w, h) do tabuleiro 8x8 do CHECKMATE!.
+
+    Usa a assinatura de cores das casas bege/marrom/amarelo-destaque do tabuleiro,
+    validando proporção quadrada (~1:1) e padrão xadrez 8x8.
+    """
+    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+
+    # Casas bege claras, marrom médias e destaque amarelo do último lance
+    mascara_bege_marrom = cv2.inRange(hsv, np.array([10, 35, 110]), np.array([38, 175, 255]))
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (19, 19))
+    fechada = cv2.morphologyEx(mascara_bege_marrom, cv2.MORPH_CLOSE, kernel)
+
+    contornos, _ = cv2.findContours(fechada, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contornos:
+        return None
+
+    h_img, w_img = img_bgr.shape[:2]
+    area_min = (h_img * w_img) * 0.08
+
+    melhor_caixa = None
+    melhor_area = 0
+
+    for cnt in contornos:
+        x, y, w, h = cv2.boundingRect(cnt)
+        area = w * h
+        if area < area_min:
+            continue
+        razao = w / float(max(1, h))
+        if not (0.90 <= razao <= 1.12):
+            continue
+        if area > melhor_area:
+            melhor_area = area
+            melhor_caixa = (x, y, w, h)
+
+    if melhor_caixa is None:
+        return None
+
+    # Refina para quadrado perfeito (remove eventual avatar do adversário colado no topo)
+    x, y, w, h = melhor_caixa
+    if h > w:
+        y += h - w
+        h = w
+    elif w > h:
+        w = h
+
+    if not _validar_padrao_xadrez(img_bgr[y : y + h, x : x + w]):
+        return None
+
+    return (x, y, w, h)
+
+
+def _validar_padrao_xadrez(recorte_bgr: np.ndarray) -> bool:
+    """Confirma que o recorte realmente é um tabuleiro 8x8 alternando claro/escuro."""
+    h, w = recorte_bgr.shape[:2]
+    if h < 160 or w < 160:
+        return False
+    cinza = cv2.cvtColor(recorte_bgr, cv2.COLOR_BGR2GRAY)
+    ch, cw = h / 8.0, w / 8.0
+
+    claras, escuras = [], []
+    for r in range(2, 6):
+        for c in range(8):
+            y1, y2 = int(r * ch + ch * 0.12), int(r * ch + ch * 0.30)
+            x1, x2 = int(c * cw + cw * 0.70), int(c * cw + cw * 0.88)
+            val = float(np.median(cinza[y1:y2, x1:x2]))
+            if (r + c) % 2 == 0:
+                claras.append(val)
+            else:
+                escuras.append(val)
+
+    if not claras or not escuras:
+        return False
+    return (np.median(claras) - np.median(escuras)) >= 18.0
+
+
+def classificar_casa(celula_bgr: np.ndarray) -> str:
+    """Classifica uma casa como 'W' (peça branca), 'B' (peça preta) ou '.' (vazia)."""
+    h, w = celula_bgr.shape[:2]
+    miolo = celula_bgr[int(h * 0.22) : int(h * 0.82), int(w * 0.22) : int(w * 0.78)]
+    if miolo.size == 0:
+        return "."
+
+    hsv = cv2.cvtColor(miolo, cv2.COLOR_BGR2HSV)
+    s = hsv[:, :, 1]
+    v = hsv[:, :, 2]
+
+    frac_branca = float(np.mean((v > 235) & (s < 35)))
+    frac_preta = float(np.mean(v < 45))
+
+    if frac_branca >= 0.08:
+        return "W"
+    if frac_preta >= 0.12:
+        return "B"
+    return "."
+
+
+def ler_grade_ocupacao(
+    img_bgr: np.ndarray,
+    caixa: Tuple[int, int, int, int],
+) -> List[List[str]]:
+    """Retorna matriz 8x8 de ocupação ('W', 'B', '.') na orientação da tela (linha 0 = topo)."""
+    x, y, w, h = caixa
+    ch, cw = h / 8.0, w / 8.0
+    grade: List[List[str]] = []
+    for r in range(8):
+        linha: List[str] = []
+        for c in range(8):
+            y1, y2 = int(y + r * ch), int(y + (r + 1) * ch)
+            x1, x2 = int(x + c * cw), int(x + (c + 1) * cw)
+            linha.append(classificar_casa(img_bgr[y1:y2, x1:x2]))
+        grade.append(linha)
+    return grade
+
+
+def detectar_cor_ia(grade: List[List[str]]) -> bool:
+    """Detecta se a IA está jogando de Brancas (True) ou Pretas (False) pelas fileiras de baixo."""
+    brancas_baixo = sum(cell == "W" for r in (6, 7) for cell in grade[r])
+    pretas_baixo = sum(cell == "B" for r in (6, 7) for cell in grade[r])
+    return brancas_baixo >= pretas_baixo
+
+
+def grade_esperada_do_board(board: chess.Board, ia_eh_branca: bool) -> List[List[str]]:
+    """Converte o estado interno do python-chess para a mesma matriz 8x8 da tela."""
+    grade = [["." for _ in range(8)] for _ in range(8)]
+    for sq, piece in board.piece_map().items():
+        rank = chess.square_rank(sq)
+        file_ = chess.square_file(sq)
+        if ia_eh_branca:
+            r, c = 7 - rank, file_
+        else:
+            r, c = rank, 7 - file_
+        grade[r][c] = "W" if piece.color == chess.WHITE else "B"
+    return grade
+
+
+def diferenca_grades(g1: List[List[str]], g2: List[List[str]]) -> int:
+    """Conta quantas casas diferem entre duas matrizes 8x8."""
+    return sum(g1[r][c] != g2[r][c] for r in range(8) for c in range(8))
+
+
+def detectar_lance_adversario(
+    board: chess.Board,
+    grade_atual: List[List[str]],
+    ia_eh_branca: bool,
+) -> Optional[chess.Move]:
+    """Encontra o lance legal do adversário que gera exatamente a grade vista na tela."""
+    melhor_lance = None
+    menor_diff = 999
+
+    for mv in board.legal_moves:
+        if mv.promotion is not None and mv.promotion != chess.QUEEN:
+            continue
+        board.push(mv)
+        esperada = grade_esperada_do_board(board, ia_eh_branca)
+        diff = diferenca_grades(grade_atual, esperada)
+        board.pop()
+
+        if diff == 0:
+            return mv
+        if diff < menor_diff:
+            menor_diff = diff
+            melhor_lance = mv
+
+    if menor_diff <= 1:
+        return melhor_lance
+    return None
+
+
+def casa_para_pixel(
+    square: int,
+    caixa: Tuple[int, int, int, int],
+    ia_eh_branca: bool,
+) -> Tuple[int, int]:
+    """Converte uma casa do python-chess no ponto central (px, py) da tela."""
+    x, y, w, h = caixa
+    rank = chess.square_rank(square)
+    file_ = chess.square_file(square)
+    if ia_eh_branca:
+        r, c = 7 - rank, file_
+    else:
+        r, c = rank, 7 - file_
+    px = int(x + (c + 0.5) * (w / 8.0))
+    py = int(y + (r + 0.5) * (h / 8.0))
+    return px, py
+
+
+def executar_clique_lance(
+    move: chess.Move,
+    caixa: Tuple[int, int, int, int],
+    ia_eh_branca: bool,
+) -> None:
+    """Executa o lance no Roblox clicando na casa de origem e depois na casa de destino."""
+    if pyautogui is None:
+        raise RuntimeError("Biblioteca 'pyautogui' não instalada. Rode: pip install pyautogui")
+
+    x1, y1 = casa_para_pixel(move.from_square, caixa, ia_eh_branca)
+    x2, y2 = casa_para_pixel(move.to_square, caixa, ia_eh_branca)
+
+    pyautogui.moveTo(x1, y1, duration=0.06)
+    pyautogui.click()
+    time.sleep(0.08)
+    pyautogui.moveTo(x2, y2, duration=0.08)
+    pyautogui.click()
+    time.sleep(0.10)
+
+    if move.promotion is not None:
+        time.sleep(0.15)
+        pyautogui.click(x2, y2)
+
+
+def motivo_fim_de_jogo(board: chess.Board) -> Optional[str]:
+    """Retorna o motivo do encerramento instantâneo se a partida acabou."""
+    if board.is_checkmate():
+        vencedor = "BRANCAS" if board.turn == chess.BLACK else "PRETAS"
+        return f"XEQUE-MATE! Vitória das {vencedor}."
+    if board.is_stalemate():
+        return "AFOGAMENTO (Empate)!"
+    if board.is_insufficient_material():
+        return "EMPATE por material insuficiente!"
+    if board.is_seventyfive_moves() or board.is_fivefold_repetition():
+        return "EMPATE automático pelas regras!"
+    return None
+
+
+def rodar_partida_roblox(modelo, conhecimento: Dict) -> None:
+    """Detecta a tela do CHECKMATE! e joga a partida completa até o fim ou F7."""
+    print("\n[F6] Verificando tela do Roblox...")
+    img = capturar_tela_bgr()
+    caixa = detectar_tabuleiro(img)
+
+    if caixa is None:
+        print("[Aviso] Nenhum tabuleiro do CHECKMATE! detectado na tela.")
+        return
+
+    grade_inicial = ler_grade_ocupacao(img, caixa)
+    ia_eh_branca = detectar_cor_ia(grade_inicial)
+    cor_ia = chess.WHITE if ia_eh_branca else chess.BLACK
+    nome_cor = "BRANCAS" if ia_eh_branca else "PRETAS"
+
+    print(f"[Jogo Detectado] Tabuleiro em {caixa} | IA jogando de {nome_cor}!")
+    print("[Controle] Aperte F7 a qualquer momento para parar manualmente.")
+
+    board = chess.Board()
+
+    if not ia_eh_branca and diferenca_grades(grade_inicial, grade_esperada_do_board(board, False)) > 0:
+        mv_inicial = detectar_lance_adversario(board, grade_inicial, False)
+        if mv_inicial is not None:
+            print(f"[Adversário] Já jogou: {mv_inicial.uci()}")
+            board.push(mv_inicial)
+
+    frames_sem_tabuleiro = 0
+
+    while True:
+        if keyboard is not None and keyboard.is_pressed("f7"):
+            print("\n[Parada] F7 pressionado. Bot pausado.")
+            return
+
+        fim = motivo_fim_de_jogo(board)
+        if fim:
+            print(f"\n[FIM INSTANTÂNEO] {fim}")
+            return
+
+        if board.turn == cor_ia:
+            lance, motivo = escolher_melhor_lance(
+                modelo,
+                board,
+                conhecimento,
+                profundidade=PROFUNDIDADE_BUSCA,
+                usar_livro=True,
+            )
+            if lance is None:
+                print("\n[FIM INSTANTÂNEO] Sem lances legais disponíveis.")
+                return
+
+            print(f"[IA - {nome_cor}] Jogando {lance.uci()}  ({motivo})")
+            executar_clique_lance(lance, caixa, ia_eh_branca)
+            board.push(lance)
+
+            fim = motivo_fim_de_jogo(board)
+            if fim:
+                print(f"\n[FIM INSTANTÂNEO] {fim}")
+                return
+
+            time.sleep(0.45)
+            continue
+
+        time.sleep(INTERVALO_VERIFICACAO_SEG)
+        img_atual = capturar_tela_bgr()
+
+        x, y, w, h = caixa
+        if not _validar_padrao_xadrez(img_atual[y : y + h, x : x + w]):
+            frames_sem_tabuleiro += 1
+            if frames_sem_tabuleiro >= 4:
+                print("\n[FIM] Tabuleiro saiu da tela (fim de partida ou menu). Bot parado.")
+                return
+            continue
+        frames_sem_tabuleiro = 0
+
+        grade_atual = ler_grade_ocupacao(img_atual, caixa)
+        if diferenca_grades(grade_atual, grade_esperada_do_board(board, ia_eh_branca)) == 0:
+            continue
+
+        time.sleep(0.15)
+        img_confirm = capturar_tela_bgr()
+        grade_confirm = ler_grade_ocupacao(img_confirm, caixa)
+
+        lance_adv = detectar_lance_adversario(board, grade_confirm, ia_eh_branca)
+        if lance_adv is not None:
+            print(f"[Adversário] Jogou: {lance_adv.uci()}")
+            board.push(lance_adv)
+
+
+def main() -> None:
+    if keyboard is None or mss is None or pyautogui is None:
+        print(
+            "[Erro] Instale as bibliotecas de visão e controle antes de rodar:\n"
+            "  pip install mss opencv-python pyautogui keyboard"
+        )
+        return
+
+    modelo = carregar_ou_criar_cerebro()
+    modelo.eval()
+    conhecimento = carregar_conhecimento()
+
+    print("=" * 66)
+    print("  JOGADOR ROBLOX (CHECKMATE!) — CÉREBRO BETA v2 PRONTO")
+    print("=" * 66)
+    print(f"  Geração do Cérebro : {conhecimento['geracao']}")
+    print(f"  Aberturas Ativas   : {len(conhecimento['aberturas'])}")
+    print(f"  Profundidade Busca : {PROFUNDIDADE_BUSCA}")
+    print("-" * 66)
+    print("  [F6] Detectar tabuleiro na tela e iniciar partida")
+    print("  [F7] Parar partida imediatamente")
+    print("  [Ctrl+C] Fechar programa")
+    print("=" * 66)
+
+    while True:
+        try:
+            keyboard.wait("f6")
+            time.sleep(0.25)
+            rodar_partida_roblox(modelo, conhecimento)
+            print("\n[Pronto] Aguardando próximo F6 para nova partida...")
+            time.sleep(0.5)
+        except KeyboardInterrupt:
+            print("\nEncerrando jogador do Roblox.")
+            break
+
+
+if __name__ == "__main__":
+    main()
