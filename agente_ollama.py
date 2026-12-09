@@ -16,23 +16,22 @@ from memoria import (
 from pesquisa_web import consultar_lichess_abertura, pesquisar_internet
 from treinador import avaliar_ia, treinar_acelerado
 
-SYSTEM_PROMPT = """Você é o Treinador Chefe de uma IA de Xadrez que começa com o cérebro 100% em branco.
+SYSTEM_PROMPT = """Você é o Treinador Chefe de uma IA de Xadrez que começou com o cérebro 100% em branco.
 Converse naturalmente em português do Brasil com o usuário.
 
 REGRA DE OURO:
-- Se o usuário apenas cumprimentar ("oi", "opa", "olá", "tudo bem") ou só conversar/tirar dúvidas, responda APENAS em texto normal. NÃO use nenhum bloco ```acao```.
-- Só gere UM bloco ```acao { ... } ``` quando o usuário PEDIR EXPLICITAMENTE para: pesquisar algo na internet, ensinar uma regra, ensinar uma abertura, treinar a IA, testar a IA ou resetar o cérebro.
+- Se o usuário apenas cumprimentar ("oi", "opa", "olá", "tudo bem") ou só conversar/tirar dúvidas, responda APENAS em texto normal. NÃO gere JSON.
+- Só gere UM bloco JSON com `"acao"` quando o usuário PEDIR EXPLICITAMENTE para: pesquisar algo na internet, ensinar uma regra, ensinar uma abertura, treinar a IA, testar a IA ou resetar o cérebro.
+- NUNCA invente um campo `"resultado"` dentro do JSON: quem executa e devolve o resultado real é o sistema em Python.
 
-Formato quando o usuário pedir uma ação:
+AÇÕES VÁLIDAS (responda só com o JSON dentro de ```acao ... ``` quando for executar):
 - Pesquisar na web: {"acao": "pesquisar_web", "consulta": "...", "lances_lichess": []}
 - Ensinar regra/estilo: {"acao": "ensinar_regra", "nome": "...", "descricao": "...", "pesos": {"lance_legal": 1.0, "penalidade_lance_ilegal": -1.5}}
   (chaves válidas em pesos: lance_legal, penalidade_lance_ilegal, captura, xeque, xeque_mate, ataque_rei, sacrificio_ativo, controle_centro, desenvolvimento, vitoria, derrota)
 - Ensinar abertura: {"acao": "ensinar_abertura", "nome": "...", "significado": "...", "lances_uci": ["e2e4", "e7e5"]}
-- Treinar acelerado: {"acao": "treinar_acelerado", "horas_simuladas": 1.0, "foco": "..."}
+- Treinar acelerado: {"acao": "treinar_acelerado", "horas_simuladas": 15.0, "foco": "..."}
 - Testar IA: {"acao": "testar_ia", "num_partidas": 10}
 - Resetar cérebro: {"acao": "resetar_cerebro"}
-
-Nunca invente números de testes; só relate resultados reais devolvidos pelo sistema.
 """
 
 # Palavras-chave que autorizam cada tipo de ação (evita disparos acidentais de modelos 3B)
@@ -70,8 +69,9 @@ def _acao_autorizada(tipo_acao: str, texto_usuario: str) -> bool:
 
 
 def _limpar_blocos_acao(texto: str) -> str:
-    """Remove blocos ```acao``` ou ```json``` vazados em respostas puramente de conversa."""
-    limpo = re.sub(r"```(?:acao|json)\s*\{.*?\}\s*```", "", texto, flags=re.DOTALL)
+    """Remove blocos ```acao```/```json``` ou JSON bruto vazado em respostas de conversa."""
+    limpo = re.sub(r"```(?:acao|json)?\s*\{.*?\}\s*```", "", texto, flags=re.DOTALL)
+    limpo = re.sub(r'\{\s*"acao"\s*:.*\}', "", limpo, flags=re.DOTALL)
     return limpo.strip()
 
 
@@ -97,15 +97,30 @@ def _chamar_ollama(mensagens: List[Dict[str, str]]) -> str:
 
 
 def _extrair_acao(texto: str) -> Dict[str, Any] | None:
-    match = re.search(r"```acao\s*(\{.*?\})\s*```", texto, re.DOTALL)
-    if not match:
-        match = re.search(r"```json\s*(\{.*?\})\s*```", texto, re.DOTALL)
-    if not match:
-        return None
-    try:
-        return json.loads(match.group(1))
-    except json.JSONDecodeError:
-        return None
+    """Extrai JSON de ação tanto dentro de ```acao/json``` quanto em JSON puro."""
+    decoder = json.JSONDecoder()
+
+    # 1) Tenta primeiro dentro de cercas de código
+    fenced = re.search(r"```(?:acao|json)?\s*(\{.*\})\s*```", texto, re.DOTALL)
+    if fenced:
+        try:
+            obj, _ = decoder.raw_decode(fenced.group(1).lstrip())
+            if isinstance(obj, dict) and "acao" in obj:
+                return obj
+        except json.JSONDecodeError:
+            pass
+
+    # 2) Fallback: procura qualquer objeto JSON bruto na resposta que contenha "acao"
+    for match in re.finditer(r"\{", texto):
+        trecho = texto[match.start():]
+        try:
+            obj, _ = decoder.raw_decode(trecho)
+            if isinstance(obj, dict) and "acao" in obj:
+                return obj
+        except json.JSONDecodeError:
+            continue
+
+    return None
 
 
 class SessaoTreinador:
@@ -143,7 +158,6 @@ class SessaoTreinador:
 
         tipo_acao = acao.get("acao", "")
         if not _acao_autorizada(tipo_acao, texto_usuario):
-            # Bloqueia ação disparada por engano pelo modelo 3B e devolve apenas conversa
             texto_limpo = _limpar_blocos_acao(resposta)
             if not texto_limpo:
                 texto_limpo = (
@@ -166,7 +180,7 @@ class SessaoTreinador:
                     f"{json.dumps(resultado_acao, ensure_ascii=False, indent=2)}\n\n"
                     "Explique para o usuário em português claro o que aconteceu, como a IA se saiu "
                     "nos números reais (se houve teste/treino) e qual o próximo passo sugerido. "
-                    "Não gere outro bloco ```acao``` nesta resposta."
+                    "Não gere nenhum JSON nesta resposta."
                 ),
             }
         )
