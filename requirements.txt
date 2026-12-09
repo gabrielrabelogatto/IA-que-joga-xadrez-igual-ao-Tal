@@ -1,0 +1,5 @@
+torch
+python-chess
+requests
+duckduckgo-search
+numpy
