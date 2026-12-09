@@ -16,50 +16,63 @@ from memoria import (
 from pesquisa_web import consultar_lichess_abertura, pesquisar_internet
 from treinador import avaliar_ia, treinar_acelerado
 
-SYSTEM_PROMPT = """Você é o Treinador Chefe de uma IA de Xadrez que começou com o CÉREBRO 100% EM BRANCO (não sabe nem as regras do xadrez, nem aberturas, nem estilo de jogo até você ensinar).
+SYSTEM_PROMPT = """Você é o Treinador Chefe de uma IA de Xadrez que começa com o cérebro 100% em branco.
+Converse naturalmente em português do Brasil com o usuário.
 
-Você conversa em português do Brasil com o usuário e controla o treinamento da rede neural usando ações em JSON.
-Quando precisar executar uma ação no cérebro da IA ou pesquisar na internet, inclua UM bloco JSON delimitado por ```acao ... ``` na sua resposta.
+REGRA DE OURO:
+- Se o usuário apenas cumprimentar ("oi", "opa", "olá", "tudo bem") ou só conversar/tirar dúvidas, responda APENAS em texto normal. NÃO use nenhum bloco ```acao```.
+- Só gere UM bloco ```acao { ... } ``` quando o usuário PEDIR EXPLICITAMENTE para: pesquisar algo na internet, ensinar uma regra, ensinar uma abertura, treinar a IA, testar a IA ou resetar o cérebro.
 
-AÇÕES DISPONÍVEIS:
-1. Pesquisar na internet (regras, aberturas, estilo de jogadores):
-```acao
-{"acao": "pesquisar_web", "consulta": "texto da busca", "lances_lichess": ["e2e4", "c7c5"]}
-```
-(lances_lichess é opcional; use para conferir lances reais de Grandes Mestres na API do Lichess)
+Formato quando o usuário pedir uma ação:
+- Pesquisar na web: {"acao": "pesquisar_web", "consulta": "...", "lances_lichess": []}
+- Ensinar regra/estilo: {"acao": "ensinar_regra", "nome": "...", "descricao": "...", "pesos": {"lance_legal": 1.0, "penalidade_lance_ilegal": -1.5}}
+  (chaves válidas em pesos: lance_legal, penalidade_lance_ilegal, captura, xeque, xeque_mate, ataque_rei, sacrificio_ativo, controle_centro, desenvolvimento, vitoria, derrota)
+- Ensinar abertura: {"acao": "ensinar_abertura", "nome": "...", "significado": "...", "lances_uci": ["e2e4", "e7e5"]}
+- Treinar acelerado: {"acao": "treinar_acelerado", "horas_simuladas": 1.0, "foco": "..."}
+- Testar IA: {"acao": "testar_ia", "num_partidas": 10}
+- Resetar cérebro: {"acao": "resetar_cerebro"}
 
-2. Ensinar uma regra ou estilo ao cérebro (ativa pesos de recompensa):
-Chaves válidas em "pesos": lance_legal, penalidade_lance_ilegal, captura, xeque, xeque_mate, ataque_rei, sacrificio_ativo, controle_centro, desenvolvimento, vitoria, derrota.
-Exemplo para ensinar regras básicas:
-```acao
-{"acao": "ensinar_regra", "nome": "Regras basicas de movimento", "descricao": "Aprender lances legais e evitar movimentos ilegais", "pesos": {"lance_legal": 1.0, "penalidade_lance_ilegal": -1.5, "xeque_mate": 5.0, "vitoria": 3.0}}
-```
-
-3. Ensinar uma abertura ou defesa (a IA memoriza os lances UCI e o significado):
-```acao
-{"acao": "ensinar_abertura", "nome": "Abertura Italiana", "significado": "Desenvolver rapido controlando o centro e mirando f7", "lances_uci": ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4"]}
-```
-
-4. Treinar a IA acelerado (horas simuladas em poucos minutos) e rodar teste automático:
-```acao
-{"acao": "treinar_acelerado", "horas_simuladas": 2.0, "foco": "regras basicas"}
-```
-
-5. Apenas testar o cérebro agora sem treinar:
-```acao
-{"acao": "testar_ia", "num_partidas": 10}
-```
-
-6. Resetar o cérebro de volta para 100% em branco:
-```acao
-{"acao": "resetar_cerebro"}
-```
-
-REGRAS IMPORTANTES:
-- Nunca invente resultados de testes: só relate números que vieram do sistema.
-- Se o usuário pedir para aprender uma linha/abertura específica que você não tem certeza dos lances UCI, use `pesquisar_web` primeiro!
-- Seja direto, claro e parceiro de projeto.
+Nunca invente números de testes; só relate resultados reais devolvidos pelo sistema.
 """
+
+# Palavras-chave que autorizam cada tipo de ação (evita disparos acidentais de modelos 3B)
+GATILHOS_ACAO = {
+    "pesquisar_web": (
+        "pesquis", "busc", "procur", "internet", "web", "google", "lichess",
+        "olha na net", "ve na net", "vê na net", "descubr",
+    ),
+    "ensinar_regra": (
+        "ensin", "regra", "aplica", "adiciona", "coloca", "implanta",
+        "estilo", "peso", "recompensa", "valoriz", "aprend",
+    ),
+    "ensinar_abertura": (
+        "abertura", "defesa", "gambito", "linha", "variante", "siciliana",
+        "italiana", "espanhola", "francesa", "caro", "india", "índia",
+        "ensin", "aprend",
+    ),
+    "treinar_acelerado": (
+        "trein", "exerc", "hora", "minut", "simul", "pratic", "evolu",
+    ),
+    "testar_ia": (
+        "test", "avali", "como ele", "desempenho", "joga", "partid",
+    ),
+    "resetar_cerebro": (
+        "reset", "apag", "zerar", "limpar", "recomec", "recomeç",
+    ),
+}
+
+
+def _acao_autorizada(tipo_acao: str, texto_usuario: str) -> bool:
+    """Impede que o modelo local dispare ferramentas sem o usuário ter pedido."""
+    texto = texto_usuario.lower().strip()
+    gatilhos = GATILHOS_ACAO.get(tipo_acao, ())
+    return any(palavra in texto for palavra in gatilhos)
+
+
+def _limpar_blocos_acao(texto: str) -> str:
+    """Remove blocos ```acao``` ou ```json``` vazados em respostas puramente de conversa."""
+    limpo = re.sub(r"```(?:acao|json)\s*\{.*?\}\s*```", "", texto, flags=re.DOTALL)
+    return limpo.strip()
 
 
 def _chamar_ollama(mensagens: List[Dict[str, str]]) -> str:
@@ -122,12 +135,26 @@ class SessaoTreinador:
             }
         )
         resposta = _chamar_ollama(self.historico)
-        self.historico.append({"role": "assistant", "content": resposta})
 
         acao = _extrair_acao(resposta)
         if not acao:
+            self.historico.append({"role": "assistant", "content": resposta})
             return resposta
 
+        tipo_acao = acao.get("acao", "")
+        if not _acao_autorizada(tipo_acao, texto_usuario):
+            # Bloqueia ação disparada por engano pelo modelo 3B e devolve apenas conversa
+            texto_limpo = _limpar_blocos_acao(resposta)
+            if not texto_limpo:
+                texto_limpo = (
+                    "Opa! Tudo pronto por aqui. O cérebro da IA está esperando suas "
+                    "instruções — quer fazer um teste a frio, ensinar as regras básicas "
+                    "ou pesquisar alguma abertura?"
+                )
+            self.historico.append({"role": "assistant", "content": texto_limpo})
+            return texto_limpo
+
+        self.historico.append({"role": "assistant", "content": resposta})
         resultado_acao = self._executar_acao(acao)
 
         # Devolve o resultado real para o Ollama explicar ao usuário (especialmente após testes!)
@@ -138,11 +165,12 @@ class SessaoTreinador:
                     "[RESULTADO DO SISTEMA APÓS A AÇÃO]:\n"
                     f"{json.dumps(resultado_acao, ensure_ascii=False, indent=2)}\n\n"
                     "Explique para o usuário em português claro o que aconteceu, como a IA se saiu "
-                    "nos números reais (se houve teste/treino) e qual o próximo passo sugerido."
+                    "nos números reais (se houve teste/treino) e qual o próximo passo sugerido. "
+                    "Não gere outro bloco ```acao``` nesta resposta."
                 ),
             }
         )
-        relatorio_final = _chamar_ollama(self.historico)
+        relatorio_final = _limpar_blocos_acao(_chamar_ollama(self.historico))
         self.historico.append({"role": "assistant", "content": relatorio_final})
         return relatorio_final
 

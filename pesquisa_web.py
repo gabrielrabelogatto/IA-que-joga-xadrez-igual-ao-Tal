@@ -1,4 +1,5 @@
 """Ferramentas de pesquisa na internet para o Ollama ensinar a IA sem alucinar."""
+import warnings
 from typing import Any, Dict, List
 
 import chess
@@ -6,27 +7,35 @@ import requests
 
 import config
 
+DDGS = None
 try:
-    from duckduckgo_search import DDGS
+    from ddgs import DDGS  # Pacote atual (substituiu duckduckgo-search)
 except ImportError:
-    DDGS = None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            from duckduckgo_search import DDGS
+    except ImportError:
+        DDGS = None
 
 
 def pesquisar_internet(consulta: str, max_resultados: int = 4) -> str:
-    """Busca teoria, regras ou ideias de xadrez na web via DuckDuckGo."""
+    """Busca teoria, regras ou ideias de xadrez na web via DuckDuckGo (ddgs)."""
     if DDGS is None:
         return (
-            "[Aviso] Pacote 'duckduckgo-search' não instalado. "
-            "Execute: pip install duckduckgo-search"
+            "[Aviso] Biblioteca de busca não instalada. "
+            "Execute no terminal: pip install ddgs"
         )
     try:
         resultados: List[str] = []
-        with DDGS() as ddgs:
-            for item in ddgs.text(consulta, max_results=max_resultados):
-                titulo = item.get("title", "")
-                corpo = item.get("body", "")
-                href = item.get("href", "")
-                resultados.append(f"- {titulo}: {corpo} ({href})")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            with DDGS() as ddgs:
+                for item in ddgs.text(consulta, max_results=max_resultados):
+                    titulo = item.get("title", "")
+                    corpo = item.get("body", "")
+                    href = item.get("href", "")
+                    resultados.append(f"- {titulo}: {corpo} ({href})")
         if not resultados:
             return "Nenhum resultado encontrado na web para essa consulta."
         return "\n".join(resultados)
