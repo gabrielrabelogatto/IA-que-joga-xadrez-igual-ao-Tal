@@ -1,13 +1,15 @@
 """Motor de treino acelerado (horas simuladas em minutos) + Bateria de Testes.
 
-Tudo roda em memória pura (headless) com python-chess + PyTorch na GPU/CPU.
-A IA só recebe recompensas pelos critérios que o Ollama ensinou em memoria/conhecimento.json.
+Usa aprendizado multi-rótulo para regras de movimento (aprende TODOS os lances
+legais de cada posição de uma vez) + Policy Gradient para estilo/recompensas,
+com barra de progresso em tempo real e salvamento periódico.
 """
 import random
 import time
 from typing import Any, Dict, List, Tuple
 
 import chess
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -58,14 +60,12 @@ def calcular_recompensa_dinamica(
         ):
             recompensa += pesos.get("desenvolvimento", 0.0)
 
-    # Ataque próximo ao rei inimigo
     rei_inimigo = board_depois.king(board_depois.turn)
     if rei_inimigo is not None:
         dist = chess.square_distance(move.to_square, rei_inimigo)
         if dist <= 2:
             recompensa += pesos.get("ataque_rei", 0.0)
 
-    # Sacrifício ativo: move peça para casa atacada pelo adversário criando ameaça/xeque
     if board_depois.is_attacked_by(board_depois.turn, move.to_square) and (
         board_depois.is_check() or board_antes.is_capture(move)
     ):
@@ -74,32 +74,37 @@ def calcular_recompensa_dinamica(
     return recompensa
 
 
+def _mascara_lances_legais(board: chess.Board) -> torch.Tensor:
+    """Vetor binário (4096,) com 1.0 para TODOS os lances legais da posição."""
+    mascara = np.zeros(4096, dtype=np.float32)
+    for mv in board.legal_moves:
+        mascara[lance_para_indice(mv)] = 1.0
+    return torch.from_numpy(mascara)
+
+
+@torch.no_grad()
 def _escolher_lance_bruto(
     modelo: CerebroEmBranco,
     board: chess.Board,
-    temperatura: float = 1.0,
-) -> Tuple[int, chess.Move | None, bool, torch.Tensor]:
-    """Escolhe um lance diretamente da cabeça 4096 (sem filtrar regras antes).
-
-    Retorna: (indice_escolhido, move_se_legal, eh_legal, log_prob)
-    """
-    x = tabuleiro_para_tensor(board).unsqueeze(0).to(config.DEVICE)
-    logits, _ = modelo(x)
-    logits = logits.squeeze(0) / max(temperatura, 0.1)
-    probs = F.softmax(logits, dim=-1)
-    dist = torch.distributions.Categorical(probs)
-    idx = int(dist.sample().item())
-    log_prob = dist.log_prob(torch.tensor(idx, device=config.DEVICE))
+    epsilon: float = 0.15,
+) -> Tuple[int, chess.Move | None, bool]:
+    """Escolhe um lance diretamente da cabeça 4096 (sem filtrar regras antes)."""
+    if random.random() < epsilon:
+        idx = random.randint(0, 4095)
+    else:
+        x = tabuleiro_para_tensor(board).unsqueeze(0).to(config.DEVICE)
+        logits, _ = modelo(x)
+        probs = F.softmax(logits.squeeze(0), dim=-1)
+        idx = int(torch.distributions.Categorical(probs).sample().item())
 
     origem, destino = indice_para_casas(idx)
     move = chess.Move(origem, destino)
-    # Se for promoção de peão, testa promoção para dama
     if move not in board.legal_moves:
         move_prom = chess.Move(origem, destino, promotion=chess.QUEEN)
         if move_prom in board.legal_moves:
-            return idx, move_prom, True, log_prob
-        return idx, None, False, log_prob
-    return idx, move, True, log_prob
+            return idx, move_prom, True
+        return idx, None, False
+    return idx, move, True
 
 
 def treinar_aberturas_supervisionado(
@@ -141,11 +146,56 @@ def treinar_aberturas_supervisionado(
     return loss_final
 
 
+def _atualizar_lote(
+    modelo: CerebroEmBranco,
+    optimizer: torch.optim.Optimizer,
+    lote_estados: List[torch.Tensor],
+    lote_mascaras: List[torch.Tensor],
+    lote_acoes: List[int],
+    lote_vantagens: List[float],
+    ensina_legalidade: bool,
+) -> None:
+    """Executa uma atualização em lote na GPU (muito mais rápido e estável)."""
+    if not lote_estados:
+        return
+
+    modelo.train()
+    xs = torch.stack(lote_estados).to(config.DEVICE)
+    logits, _ = modelo(xs)
+
+    loss_total = torch.tensor(0.0, device=config.DEVICE)
+
+    # 1) Aprendizado multi-rótulo de legalidade: aprende todos os lances válidos de uma vez
+    if ensina_legalidade and lote_mascaras:
+        ys_mask = torch.stack(lote_mascaras).to(config.DEVICE)
+        # Peso maior para positivos (lances legais são ~25 de 4096 casas)
+        pos_weight = torch.full((4096,), 40.0, device=config.DEVICE)
+        loss_leg = F.binary_cross_entropy_with_logits(
+            logits, ys_mask, pos_weight=pos_weight
+        )
+        loss_total = loss_total + loss_leg
+
+    # 2) Reforço de estilo/recompensa (captura, xeque, centro, ataque ao rei)
+    if lote_acoes and any(v != 0.0 for v in lote_vantagens):
+        acoes_t = torch.tensor(lote_acoes, dtype=torch.long, device=config.DEVICE)
+        vant_t = torch.tensor(lote_vantagens, dtype=torch.float32, device=config.DEVICE)
+        log_probs = F.log_softmax(logits, dim=-1)
+        log_prob_acao = log_probs.gather(1, acoes_t.unsqueeze(1)).squeeze(1)
+        loss_pg = -(log_prob_acao * vant_t).mean()
+        loss_total = loss_total + 0.25 * loss_pg
+
+    if loss_total.requires_grad:
+        optimizer.zero_grad()
+        loss_total.backward()
+        torch.nn.utils.clip_grad_norm_(modelo.parameters(), 1.0)
+        optimizer.step()
+
+
 def treinar_acelerado(
     horas_simuladas: float = 1.0,
     foco: str = "geral",
 ) -> Dict[str, Any]:
-    """Executa treino acelerado em GPU/CPU e roda bateria de avaliação ao final."""
+    """Executa treino acelerado em lote na GPU/CPU com barra de progresso."""
     inicio = time.time()
     conhecimento = carregar_conhecimento()
     pesos = conhecimento["pesos_recompensa"]
@@ -156,40 +206,41 @@ def treinar_acelerado(
 
     episodios = max(5, int(horas_simuladas * config.EPISODIOS_POR_HORA_SIMULADA))
 
-    # 1) Se já existem aberturas ensinadas, reforça primeiro
     loss_aberturas = 0.0
     if aberturas:
         loss_aberturas = treinar_aberturas_supervisionado(
             modelo, optimizer, aberturas, epocas=max(10, int(horas_simuladas * 15))
         )
 
-    # 2) Treino acelerado por reforço + aprendizado de legalidade
-    modelo.train()
-    tentativas_legais = 0
-    tentativas_totais = 0
-    soma_recompensas = 0.0
-
     ensina_legalidade = (
         pesos.get("lance_legal", 0.0) > 0.0
         or pesos.get("penalidade_lance_ilegal", 0.0) < 0.0
     )
 
-    for _ in range(episodios):
-        board = chess.Board()
-        log_probs: List[torch.Tensor] = []
-        recompensas: List[float] = []
+    tentativas_legais = 0
+    tentativas_totais = 0
+    soma_recompensas = 0.0
 
-        # Lote supervisionado auxiliar de lances legais quando a regra de legalidade foi ensinada
-        estados_legais: List[torch.Tensor] = []
-        alvos_legais: List[int] = []
+    lote_estados: List[torch.Tensor] = []
+    lote_mascaras: List[torch.Tensor] = []
+    lote_acoes: List[int] = []
+    lote_vantagens: List[float] = []
+    tamanho_lote = 128
+
+    intervalo_log = max(1, episodios // 10)
+
+    for ep in range(1, episodios + 1):
+        board = chess.Board()
+        modelo.eval()
 
         for _passo in range(config.PASSOS_MAX_POR_PARTIDA):
             if board.is_game_over():
                 break
 
             if board.turn == chess.WHITE:
-                idx, move_legal, eh_legal, log_prob = _escolher_lance_bruto(
-                    modelo, board, temperatura=1.0
+                estado_t = tabuleiro_para_tensor(board)
+                idx, move_legal, eh_legal = _escolher_lance_bruto(
+                    modelo, board, epsilon=0.10
                 )
                 tentativas_totais += 1
 
@@ -200,55 +251,65 @@ def treinar_acelerado(
                     r = calcular_recompensa_dinamica(board_antes, move_legal, board, pesos)
                 else:
                     r = pesos.get("penalidade_lance_ilegal", 0.0)
-                    # Registra um lance legal válido para ajudar o cérebro a aprender as regras
                     if ensina_legalidade:
                         legais = list(board.legal_moves)
                         if legais:
-                            escolhido = random.choice(legais)
-                            estados_legais.append(tabuleiro_para_tensor(board))
-                            alvos_legais.append(lance_para_indice(escolhido))
-                            board.push(escolhido)
+                            board.push(random.choice(legais))
                     else:
-                        # Sem regra ensinada, o tabuleiro não sabe corrigir e encerra o turno
                         break
 
-                log_probs.append(log_prob)
-                recompensas.append(r)
                 soma_recompensas += r
+                lote_estados.append(estado_t)
+                if ensina_legalidade:
+                    lote_mascaras.append(_mascara_lances_legais(board_antes if (eh_legal and move_legal is not None) else board))
+                lote_acoes.append(idx)
+                lote_vantagens.append(r)
+
+                if len(lote_estados) >= tamanho_lote:
+                    _atualizar_lote(
+                        modelo,
+                        optimizer,
+                        lote_estados,
+                        lote_mascaras,
+                        lote_acoes,
+                        lote_vantagens,
+                        ensina_legalidade,
+                    )
+                    lote_estados.clear()
+                    lote_mascaras.clear()
+                    lote_acoes.clear()
+                    lote_vantagens.clear()
+                    modelo.eval()
             else:
-                # Adversário de treino (lances aleatórios na v1 beta)
                 legais = list(board.legal_moves)
                 if not legais:
                     break
                 board.push(random.choice(legais))
 
-        # Atualiza rede neural (Policy Gradient + correção de legalidade se ensinada)
-        optimizer.zero_grad()
-        loss_total = torch.tensor(0.0, device=config.DEVICE)
+        if ep % intervalo_log == 0 or ep == episodios:
+            pct_ep = int(100 * ep / episodios)
+            pct_leg = 100.0 * tentativas_legais / max(1, tentativas_totais)
+            decorrido = time.time() - inicio
+            print(
+                f"  [Treino] {ep}/{episodios} ({pct_ep}%) | "
+                f"Lances legais: {pct_leg:.1f}% | {decorrido:.1f}s",
+                flush=True,
+            )
 
-        if log_probs and any(r != 0.0 for r in recompensas):
-            retorno = 0.0
-            retornos = []
-            for r in reversed(recompensas):
-                retorno = r + 0.95 * retorno
-                retornos.insert(0, retorno)
-            retornos_t = torch.tensor(retornos, dtype=torch.float32, device=config.DEVICE)
-            if len(retornos_t) > 1 and retornos_t.std() > 1e-6:
-                retornos_t = (retornos_t - retornos_t.mean()) / (retornos_t.std() + 1e-6)
-            pg_loss = sum(-lp * g for lp, g in zip(log_probs, retornos_t))
-            loss_total = loss_total + pg_loss
+        # Salvamento automático a cada 400 partidas para nunca perder progresso
+        if ep % 400 == 0:
+            salvar_cerebro(modelo)
 
-        if estados_legais and ensina_legalidade:
-            xs_leg = torch.stack(estados_legais).to(config.DEVICE)
-            ys_leg = torch.tensor(alvos_legais, dtype=torch.long, device=config.DEVICE)
-            logits_leg, _ = modelo(xs_leg)
-            loss_total = loss_total + F.cross_entropy(logits_leg, ys_leg)
-
-        if loss_total.requires_grad:
-            loss_total.backward()
-            torch.nn.utils.clip_grad_norm_(modelo.parameters(), 1.0)
-            optimizer.step()
-
+    # Atualiza o restante do lote
+    _atualizar_lote(
+        modelo,
+        optimizer,
+        lote_estados,
+        lote_mascaras,
+        lote_acoes,
+        lote_vantagens,
+        ensina_legalidade,
+    )
     salvar_cerebro(modelo)
 
     conhecimento["geracao"] += 1
@@ -260,7 +321,6 @@ def treinar_acelerado(
 
     tempo_real = round(time.time() - inicio, 2)
 
-    # 3) Roda teste oficial ao final do treino
     resultado_teste = avaliar_ia(modelo=modelo, num_partidas=10)
     resultado_teste["treino"] = {
         "horas_simuladas": horas_simuladas,
@@ -290,7 +350,6 @@ def avaliar_ia(
     conhecimento = carregar_conhecimento()
     aberturas = conhecimento["aberturas"]
 
-    # Teste 1: Taxa de lances legais (top-1 bruto do cérebro sem ajuda)
     lances_testados = 0
     lances_legais_top1 = 0
     vitorias = 0
@@ -320,7 +379,6 @@ def avaliar_ia(
                     lances_legais_top1 += 1
                     escolhido = move_prom
                 else:
-                    # Se tentou lance ilegal no teste, a partida de teste encerra como derrota técnica
                     derrotas += 1
                     break
 
@@ -347,7 +405,6 @@ def avaliar_ia(
             else:
                 empates += 1
 
-    # Teste 2: Memória das aberturas ensinadas
     acertos_abertura = 0
     total_lances_abertura = 0
     for info in aberturas.values():
