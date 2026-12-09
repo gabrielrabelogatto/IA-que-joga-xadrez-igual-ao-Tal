@@ -2,19 +2,25 @@
   "geracao": 0,
   "horas_simuladas_totais": 0.0,
   "partidas_treinadas": 0,
-  "regras_ensinadas": [],
+  "regras_ensinadas": [
+    {
+      "nome": "Movimento das Peças",
+      "descricao": "A regra básica de movimento das peças é a seguinte: o rei pode se mover uma casella em qualquer direção (norte, sul, leste ou oeste), enquanto as outras peças podem se mover de acordo com as seguintes regras:\n\n- Os cavalos podem se mover em L-shape.\n- Os bispos podem se mover qualquer número de casellas em uma direção, sempre em linhas paralelas.\n- As damas podem se mover qualquer número de casellas em uma direção, sempre em linhas paralelas.\n- Os peões podem se mover uma casella em uma direção, mas podem se mover duas casellas em sua primeira movimentação.\n- O rei não pode se mover em uma casella que está sob ameaça.",
+      "data": "2026-12-09 00:40:53"
+    }
+  ],
   "pesos_recompensa": {
-    "lance_legal": 0.0,
-    "penalidade_lance_ilegal": 0.0,
-    "captura": 0.0,
-    "xeque": 0.0,
-    "xeque_mate": 0.0,
-    "ataque_rei": 0.0,
-    "sacrificio_ativo": 0.0,
-    "controle_centro": 0.0,
-    "desenvolvimento": 0.0,
-    "vitoria": 0.0,
-    "derrota": 0.0
+    "lance_legal": 1.0,
+    "penalidade_lance_ilegal": -1.5,
+    "captura": 0.5,
+    "xeque": 1.0,
+    "xeque_mate": 2.0,
+    "ataque_rei": 1.0,
+    "sacrificio_ativo": 1.0,
+    "controle_centro": 1.0,
+    "desenvolvimento": 1.0,
+    "vitoria": 10.0,
+    "derrota": -10.0
   },
   "aberturas": {},
   "notas_professor": []

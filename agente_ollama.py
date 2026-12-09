@@ -22,9 +22,9 @@ Converse naturalmente em português do Brasil com o usuário.
 REGRA DE OURO:
 - Se o usuário apenas cumprimentar ("oi", "opa", "olá", "tudo bem") ou só conversar/tirar dúvidas, responda APENAS em texto normal. NÃO gere JSON.
 - Só gere UM bloco JSON com `"acao"` quando o usuário PEDIR EXPLICITAMENTE para: pesquisar algo na internet, ensinar uma regra, ensinar uma abertura, treinar a IA, testar a IA ou resetar o cérebro.
-- NUNCA invente um campo `"resultado"` dentro do JSON: quem executa e devolve o resultado real é o sistema em Python.
+- NUNCA invente resultados de treino ou teste (como vitórias, derrotas ou porcentagens). Quem treina e devolve os números reais é o sistema em Python.
 
-AÇÕES VÁLIDAS (responda só com o JSON dentro de ```acao ... ``` quando for executar):
+AÇÕES VÁLIDAS (use ```acao ... ``` quando for executar):
 - Pesquisar na web: {"acao": "pesquisar_web", "consulta": "...", "lances_lichess": []}
 - Ensinar regra/estilo: {"acao": "ensinar_regra", "nome": "...", "descricao": "...", "pesos": {"lance_legal": 1.0, "penalidade_lance_ilegal": -1.5}}
   (chaves válidas em pesos: lance_legal, penalidade_lance_ilegal, captura, xeque, xeque_mate, ataque_rei, sacrificio_ativo, controle_centro, desenvolvimento, vitoria, derrota)
@@ -34,7 +34,6 @@ AÇÕES VÁLIDAS (responda só com o JSON dentro de ```acao ... ``` quando for e
 - Resetar cérebro: {"acao": "resetar_cerebro"}
 """
 
-# Palavras-chave que autorizam cada tipo de ação (evita disparos acidentais de modelos 3B)
 GATILHOS_ACAO = {
     "pesquisar_web": (
         "pesquis", "busc", "procur", "internet", "web", "google", "lichess",
@@ -66,6 +65,39 @@ def _acao_autorizada(tipo_acao: str, texto_usuario: str) -> bool:
     texto = texto_usuario.lower().strip()
     gatilhos = GATILHOS_ACAO.get(tipo_acao, ())
     return any(palavra in texto for palavra in gatilhos)
+
+
+def _inferir_acao_por_texto(texto_usuario: str) -> Dict[str, Any] | None:
+    """Garante execução real mesmo quando o modelo 3B esquece de emitir o JSON."""
+    texto = texto_usuario.lower().strip()
+
+    # 1) Pedido explícito de treino (ex: "treina ele por 15 horas")
+    if any(p in texto for p in ("trein", "exerc")) and not any(
+        p in texto for p in ("não trein", "nao trein", "sem trein", "só test", "so test")
+    ):
+        m_horas = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:h|hora|horas)\b", texto)
+        if not m_horas:
+            m_horas = re.search(r"(\d+(?:[.,]\d+)?)", texto)
+        horas = float(m_horas.group(1).replace(",", ".")) if m_horas else 1.0
+        return {
+            "acao": "treinar_acelerado",
+            "horas_simuladas": horas,
+            "foco": texto_usuario.strip()[:80],
+        }
+
+    # 2) Pedido explícito de teste
+    if any(p in texto for p in ("testa", "teste", "avalia", "avaliar")):
+        return {"acao": "testar_ia", "num_partidas": 10}
+
+    # 3) Pedido explícito de pesquisa na web
+    if any(p in texto for p in ("pesquis", "busca na", "procura na")):
+        return {"acao": "pesquisar_web", "consulta": texto_usuario.strip(), "lances_lichess": []}
+
+    # 4) Pedido explícito de reset
+    if any(p in texto for p in ("reset", "zerar o cerebro", "zerar o cérebro")):
+        return {"acao": "resetar_cerebro"}
+
+    return None
 
 
 def _limpar_blocos_acao(texto: str) -> str:
@@ -100,7 +132,6 @@ def _extrair_acao(texto: str) -> Dict[str, Any] | None:
     """Extrai JSON de ação tanto dentro de ```acao/json``` quanto em JSON puro."""
     decoder = json.JSONDecoder()
 
-    # 1) Tenta primeiro dentro de cercas de código
     fenced = re.search(r"```(?:acao|json)?\s*(\{.*\})\s*```", texto, re.DOTALL)
     if fenced:
         try:
@@ -110,7 +141,6 @@ def _extrair_acao(texto: str) -> Dict[str, Any] | None:
         except json.JSONDecodeError:
             pass
 
-    # 2) Fallback: procura qualquer objeto JSON bruto na resposta que contenha "acao"
     for match in re.finditer(r"\{", texto):
         trecho = texto[match.start():]
         try:
@@ -150,11 +180,16 @@ class SessaoTreinador:
             }
         )
         resposta = _chamar_ollama(self.historico)
-
         acao = _extrair_acao(resposta)
+
+        # Se o modelo 3B esqueceu o JSON e tentou responder só com texto num pedido claro de treino/teste, força a ação real
         if not acao:
-            self.historico.append({"role": "assistant", "content": resposta})
-            return resposta
+            acao_forcada = _inferir_acao_por_texto(texto_usuario)
+            if acao_forcada:
+                acao = acao_forcada
+            else:
+                self.historico.append({"role": "assistant", "content": resposta})
+                return resposta
 
         tipo_acao = acao.get("acao", "")
         if not _acao_autorizada(tipo_acao, texto_usuario):
@@ -168,18 +203,16 @@ class SessaoTreinador:
             self.historico.append({"role": "assistant", "content": texto_limpo})
             return texto_limpo
 
-        self.historico.append({"role": "assistant", "content": resposta})
         resultado_acao = self._executar_acao(acao)
 
-        # Devolve o resultado real para o Ollama explicar ao usuário (especialmente após testes!)
         self.historico.append(
             {
                 "role": "user",
                 "content": (
-                    "[RESULTADO DO SISTEMA APÓS A AÇÃO]:\n"
+                    "[RESULTADO REAL DO SISTEMA APÓS A AÇÃO]:\n"
                     f"{json.dumps(resultado_acao, ensure_ascii=False, indent=2)}\n\n"
-                    "Explique para o usuário em português claro o que aconteceu, como a IA se saiu "
-                    "nos números reais (se houve teste/treino) e qual o próximo passo sugerido. "
+                    "Explique para o usuário em português claro APENAS com base nos números reais acima "
+                    "o que aconteceu, como a IA se saiu e qual o próximo passo sugerido. "
                     "Não gere nenhum JSON nesta resposta."
                 ),
             }
