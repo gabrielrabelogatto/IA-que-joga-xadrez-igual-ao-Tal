@@ -31,7 +31,7 @@ except ImportError:
 try:
     import pyautogui
     pyautogui.FAILSAFE = True
-    pyautogui.PAUSE = 0.04
+    pyautogui.PAUSE = 0.08
 except ImportError:
     pyautogui = None
 
@@ -55,14 +55,9 @@ def capturar_tela_bgr() -> np.ndarray:
 
 
 def detectar_tabuleiro(img_bgr: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
-    """Localiza automaticamente o quadrado (x, y, w, h) do tabuleiro 8x8 do CHECKMATE!.
-
-    Usa a assinatura de cores das casas bege/marrom/amarelo-destaque do tabuleiro,
-    validando proporção quadrada (~1:1) e padrão xadrez 8x8.
-    """
+    """Localiza automaticamente o quadrado (x, y, w, h) do tabuleiro 8x8 do CHECKMATE!."""
     hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
 
-    # Casas bege claras, marrom médias e destaque amarelo do último lance
     mascara_bege_marrom = cv2.inRange(hsv, np.array([10, 35, 110]), np.array([38, 175, 255]))
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (19, 19))
     fechada = cv2.morphologyEx(mascara_bege_marrom, cv2.MORPH_CLOSE, kernel)
@@ -92,7 +87,6 @@ def detectar_tabuleiro(img_bgr: np.ndarray) -> Optional[Tuple[int, int, int, int
     if melhor_caixa is None:
         return None
 
-    # Refina para quadrado perfeito (remove eventual avatar do adversário colado no topo)
     x, y, w, h = melhor_caixa
     if h > w:
         y += h - w
@@ -241,28 +235,41 @@ def casa_para_pixel(
     return px, py
 
 
+def _clique_firme(x: int, y: int) -> None:
+    """Pressiona e solta o botão com pausa para o Roblox registrar a seleção da peça."""
+    pyautogui.mouseDown(x=x, y=y, button="left")
+    time.sleep(0.09)
+    pyautogui.mouseUp(x=x, y=y, button="left")
+
+
 def executar_clique_lance(
     move: chess.Move,
     caixa: Tuple[int, int, int, int],
     ia_eh_branca: bool,
 ) -> None:
-    """Executa o lance no Roblox clicando na casa de origem e depois na casa de destino."""
+    """Executa o lance no Roblox movendo o mouse devagar, clicando, esperando e movendo até o destino."""
     if pyautogui is None:
         raise RuntimeError("Biblioteca 'pyautogui' não instalada. Rode: pip install pyautogui")
 
     x1, y1 = casa_para_pixel(move.from_square, caixa, ia_eh_branca)
     x2, y2 = casa_para_pixel(move.to_square, caixa, ia_eh_branca)
 
-    pyautogui.moveTo(x1, y1, duration=0.06)
-    pyautogui.click()
+    # 1) Vai até a peça de origem e seleciona com clique firme
+    pyautogui.moveTo(x1, y1, duration=0.18)
     time.sleep(0.08)
-    pyautogui.moveTo(x2, y2, duration=0.08)
-    pyautogui.click()
-    time.sleep(0.10)
+    _clique_firme(x1, y1)
+    time.sleep(0.22)
 
+    # 2) Move o mouse até a casa de destino e clica firme para soltar/mover
+    pyautogui.moveTo(x2, y2, duration=0.22)
+    time.sleep(0.08)
+    _clique_firme(x2, y2)
+    time.sleep(0.20)
+
+    # 3) Se for promoção de peão, confirma a Dama no menu de promoção
     if move.promotion is not None:
-        time.sleep(0.15)
-        pyautogui.click(x2, y2)
+        time.sleep(0.25)
+        _clique_firme(x2, y2)
 
 
 def motivo_fim_de_jogo(board: chess.Board) -> Optional[str]:
@@ -338,7 +345,7 @@ def rodar_partida_roblox(modelo, conhecimento: Dict) -> None:
                 print(f"\n[FIM INSTANTÂNEO] {fim}")
                 return
 
-            time.sleep(0.45)
+            time.sleep(0.50)
             continue
 
         time.sleep(INTERVALO_VERIFICACAO_SEG)
