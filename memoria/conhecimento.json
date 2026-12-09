@@ -1,0 +1,21 @@
+{
+  "geracao": 0,
+  "horas_simuladas_totais": 0.0,
+  "partidas_treinadas": 0,
+  "regras_ensinadas": [],
+  "pesos_recompensa": {
+    "lance_legal": 0.0,
+    "penalidade_lance_ilegal": 0.0,
+    "captura": 0.0,
+    "xeque": 0.0,
+    "xeque_mate": 0.0,
+    "ataque_rei": 0.0,
+    "sacrificio_ativo": 0.0,
+    "controle_centro": 0.0,
+    "desenvolvimento": 0.0,
+    "vitoria": 0.0,
+    "derrota": 0.0
+  },
+  "aberturas": {},
+  "notas_professor": []
+}
