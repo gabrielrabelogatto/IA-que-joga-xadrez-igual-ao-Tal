@@ -208,5 +208,40 @@
       "geracao_atual": 6
     },
     "data": "2026-12-09 15:07:33"
+  },
+  {
+    "partidas_avaliadas": 10,
+    "taxa_lances_legais_top1_pct": 94.9,
+    "vitorias": 0,
+    "empates": 2,
+    "derrotas": 8,
+    "capturas_feitas": 3,
+    "xeques_dados": 10,
+    "aberturas_ensinadas_total": 1,
+    "acerto_aberturas_pct": 0.0,
+    "regras_ativas": [
+      "lance_legal",
+      "penalidade_lance_ilegal",
+      "captura",
+      "xeque",
+      "xeque_mate",
+      "ataque_rei",
+      "sacrificio_ativo",
+      "controle_centro",
+      "desenvolvimento",
+      "vitoria",
+      "derrota"
+    ],
+    "treino": {
+      "horas_simuladas": 25.0,
+      "tempo_real_segundos": 166.75,
+      "episodios_rodados": 1000,
+      "foco": "manual",
+      "loss_aberturas": 0.0,
+      "taxa_legalidade_durante_treino_pct": 60.4,
+      "recompensa_media_por_episodio": 15.362,
+      "geracao_atual": 7
+    },
+    "data": "2026-12-09 15:21:16"
   }
 ]
