@@ -86,7 +86,7 @@ def _mascara_lances_legais(board: chess.Board) -> torch.Tensor:
 def _escolher_lance_bruto(
     modelo: CerebroEmBranco,
     board: chess.Board,
-    epsilon: float = 0.15,
+    epsilon: float = 0.10,
 ) -> Tuple[int, chess.Move | None, bool]:
     """Escolhe um lance diretamente da cabeça 4096 (sem filtrar regras antes)."""
     if random.random() < epsilon:
@@ -165,24 +165,30 @@ def _atualizar_lote(
 
     loss_total = torch.tensor(0.0, device=config.DEVICE)
 
-    # 1) Aprendizado multi-rótulo de legalidade: aprende todos os lances válidos de uma vez
+    # 1) Aprendizado multi-rótulo de legalidade: aprende todos os lances válidos da posição atual
     if ensina_legalidade and lote_mascaras:
         ys_mask = torch.stack(lote_mascaras).to(config.DEVICE)
-        # Peso maior para positivos (lances legais são ~25 de 4096 casas)
-        pos_weight = torch.full((4096,), 40.0, device=config.DEVICE)
+        pos_weight = torch.full((4096,), 80.0, device=config.DEVICE)
         loss_leg = F.binary_cross_entropy_with_logits(
             logits, ys_mask, pos_weight=pos_weight
         )
         loss_total = loss_total + loss_leg
 
-    # 2) Reforço de estilo/recompensa (captura, xeque, centro, ataque ao rei)
-    if lote_acoes and any(v != 0.0 for v in lote_vantagens):
-        acoes_t = torch.tensor(lote_acoes, dtype=torch.long, device=config.DEVICE)
-        vant_t = torch.tensor(lote_vantagens, dtype=torch.float32, device=config.DEVICE)
-        log_probs = F.log_softmax(logits, dim=-1)
+    # 2) Reforço de estilo/recompensa apenas em lances positivos (sem sabotar o aprendizado de legalidade)
+    indices_pos = [i for i, v in enumerate(lote_vantagens) if v > 0.0]
+    if indices_pos:
+        acoes_t = torch.tensor(
+            [lote_acoes[i] for i in indices_pos], dtype=torch.long, device=config.DEVICE
+        )
+        vant_t = torch.tensor(
+            [lote_vantagens[i] for i in indices_pos],
+            dtype=torch.float32,
+            device=config.DEVICE,
+        )
+        log_probs = F.log_softmax(logits[indices_pos], dim=-1)
         log_prob_acao = log_probs.gather(1, acoes_t.unsqueeze(1)).squeeze(1)
         loss_pg = -(log_prob_acao * vant_t).mean()
-        loss_total = loss_total + 0.25 * loss_pg
+        loss_total = loss_total + 0.15 * loss_pg
 
     if loss_total.requires_grad:
         optimizer.zero_grad()
@@ -238,7 +244,10 @@ def treinar_acelerado(
                 break
 
             if board.turn == chess.WHITE:
+                # Captura estado e máscara ANTES de qualquer lance alterar o tabuleiro
                 estado_t = tabuleiro_para_tensor(board)
+                mascara_t = _mascara_lances_legais(board) if ensina_legalidade else None
+
                 idx, move_legal, eh_legal = _escolher_lance_bruto(
                     modelo, board, epsilon=0.10
                 )
@@ -260,8 +269,8 @@ def treinar_acelerado(
 
                 soma_recompensas += r
                 lote_estados.append(estado_t)
-                if ensina_legalidade:
-                    lote_mascaras.append(_mascara_lances_legais(board_antes if (eh_legal and move_legal is not None) else board))
+                if mascara_t is not None:
+                    lote_mascaras.append(mascara_t)
                 lote_acoes.append(idx)
                 lote_vantagens.append(r)
 
@@ -296,11 +305,9 @@ def treinar_acelerado(
                 flush=True,
             )
 
-        # Salvamento automático a cada 400 partidas para nunca perder progresso
         if ep % 400 == 0:
             salvar_cerebro(modelo)
 
-    # Atualiza o restante do lote
     _atualizar_lote(
         modelo,
         optimizer,
