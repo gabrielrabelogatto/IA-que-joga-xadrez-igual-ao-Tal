@@ -1,7 +1,8 @@
 """Jogador Autônomo para o Xadrez do Roblox (CHECKMATE!) — Ativado por F6.
 
-Usa DPI-Awareness + SendInput nativo do Windows (nível de hardware) para que o
-Roblox registre os cliques com 100% de precisão mesmo em telas com escala (125%/150%).
+Usa DPI-Awareness + SendInput nativo do Windows (MOUSEEVENTF_MOVE | ABSOLUTE +
+LEFTDOWN/LEFTUP) com verificação automática se a peça realmente se moveu no
+tabuleiro (e fallback para arrastar-e-soltar se o clique simples falhar).
 
 Dependências:
     pip install mss opencv-python pyautogui keyboard
@@ -15,8 +16,10 @@ import chess
 import cv2
 import numpy as np
 
-# Garante coordenadas 1:1 entre a captura de tela (mss) e o mouse no Windows 10/11
 if sys.platform == "win32":
+    import ctypes.wintypes
+
+    # Garante coordenadas 1:1 entre a captura de tela (mss) e o mouse no Windows 10/11
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
@@ -48,7 +51,7 @@ from memoria import carregar_conhecimento
 PROFUNDIDADE_BUSCA = 2
 INTERVALO_VERIFICACAO_SEG = 0.35
 
-# --- Estruturas nativas do Windows SendInput para clique aceito pelo Roblox ---
+# --- Estruturas nativas do Windows SendInput (hardware-level para Roblox) ---
 if sys.platform == "win32":
     class _MOUSEINPUT(ctypes.Structure):
         _fields_ = [
@@ -67,26 +70,53 @@ if sys.platform == "win32":
         _fields_ = [("type", ctypes.c_ulong), ("union", _INPUT_UNION)]
 
     _INPUT_MOUSE = 0
+    _MOUSEEVENTF_MOVE = 0x0001
     _MOUSEEVENTF_LEFTDOWN = 0x0002
     _MOUSEEVENTF_LEFTUP = 0x0004
+    _MOUSEEVENTF_ABSOLUTE = 0x8000
 
+    _SM_CXSCREEN = 0
+    _SM_CYSCREEN = 1
 
-def _mover_mouse_suave(x_dest: int, y_dest: int, duracao: float = 0.22) -> None:
-    """Move o cursor suavemente em passos até (x_dest, y_dest)."""
-    if sys.platform == "win32":
-        pt = ctypes.wintypes.POINT() if hasattr(ctypes, "wintypes") else None
-        if pt is None:
-            import ctypes.wintypes
-            pt = ctypes.wintypes.POINT()
+    def _enviar_mouse_win(flags: int, dx: int = 0, dy: int = 0) -> None:
+        extra = ctypes.c_ulong(0)
+        inp = _INPUT(
+            type=_INPUT_MOUSE,
+            union=_INPUT_UNION(
+                mi=_MOUSEINPUT(dx, dy, 0, flags, 0, ctypes.pointer(extra))
+            ),
+        )
+        ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+
+    def _pixel_para_absoluto(x: int, y: int) -> Tuple[int, int]:
+        largura = max(1, ctypes.windll.user32.GetSystemMetrics(_SM_CXSCREEN) - 1)
+        altura = max(1, ctypes.windll.user32.GetSystemMetrics(_SM_CYSCREEN) - 1)
+        ax = int(round(x * 65535.0 / largura))
+        ay = int(round(y * 65535.0 / altura))
+        return ax, ay
+
+    def _pos_cursor_atual() -> Tuple[int, int]:
+        pt = ctypes.wintypes.POINT()
         ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
-        x_ini, y_ini = pt.x, pt.y
-        passos = max(8, int(duracao / 0.015))
+        return pt.x, pt.y
+
+
+def _mover_mouse_suave(x_dest: int, y_dest: int, duracao: float = 0.20) -> None:
+    """Move o cursor suavemente via SendInput ABSOLUTE (atualiza o hover do Roblox)."""
+    if sys.platform == "win32":
+        x_ini, y_ini = _pos_cursor_atual()
+        passos = max(10, int(duracao / 0.015))
         for i in range(1, passos + 1):
             t = i / float(passos)
             nx = int(x_ini + (x_dest - x_ini) * t)
             ny = int(y_ini + (y_dest - y_ini) * t)
-            ctypes.windll.user32.SetCursorPos(nx, ny)
+            ax, ay = _pixel_para_absoluto(nx, ny)
+            _enviar_mouse_win(_MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE, ax, ay)
             time.sleep(duracao / passos)
+        # Micro-movimento relativo de 1px para acordar o listener de mouse do Roblox
+        _enviar_mouse_win(_MOUSEEVENTF_MOVE, 1, 0)
+        time.sleep(0.015)
+        _enviar_mouse_win(_MOUSEEVENTF_MOVE, -1, 0)
     elif pyautogui is not None:
         pyautogui.moveTo(x_dest, y_dest, duration=duracao)
 
@@ -94,36 +124,42 @@ def _mover_mouse_suave(x_dest: int, y_dest: int, duracao: float = 0.22) -> None:
 def _clique_sendinput(x: int, y: int, segurar_seg: float = 0.11) -> None:
     """Envia clique esquerdo via SendInput (hardware-level) reconhecido pelo Roblox."""
     if sys.platform == "win32":
-        ctypes.windll.user32.SetCursorPos(int(x), int(y))
+        ax, ay = _pixel_para_absoluto(int(x), int(y))
+        _enviar_mouse_win(_MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE, ax, ay)
         time.sleep(0.03)
-
-        extra = ctypes.c_ulong(0)
-        down = _INPUT(
-            type=_INPUT_MOUSE,
-            union=_INPUT_UNION(
-                mi=_MOUSEINPUT(0, 0, 0, _MOUSEEVENTF_LEFTDOWN, 0, ctypes.pointer(extra))
-            ),
-        )
-        up = _INPUT(
-            type=_INPUT_MOUSE,
-            union=_INPUT_UNION(
-                mi=_MOUSEINPUT(0, 0, 0, _MOUSEEVENTF_LEFTUP, 0, ctypes.pointer(extra))
-            ),
-        )
-        ctypes.windll.user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(_INPUT))
+        _enviar_mouse_win(_MOUSEEVENTF_LEFTDOWN)
         time.sleep(segurar_seg)
-        ctypes.windll.user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(_INPUT))
+        _enviar_mouse_win(_MOUSEEVENTF_LEFTUP)
     elif pyautogui is not None:
         pyautogui.mouseDown(x=x, y=y, button="left")
         time.sleep(segurar_seg)
         pyautogui.mouseUp(x=x, y=y, button="left")
 
 
+def _arrastar_sendinput(x1: int, y1: int, x2: int, y2: int) -> None:
+    """Arrasta e solta a peça (fallback caso o clique-e-clique não mova)."""
+    _mover_mouse_suave(x1, y1, duracao=0.16)
+    time.sleep(0.05)
+    if sys.platform == "win32":
+        _enviar_mouse_win(_MOUSEEVENTF_LEFTDOWN)
+        time.sleep(0.10)
+        _mover_mouse_suave(x2, y2, duracao=0.25)
+        time.sleep(0.08)
+        _enviar_mouse_win(_MOUSEEVENTF_LEFTUP)
+    elif pyautogui is not None:
+        pyautogui.mouseDown(x=x1, y=y1, button="left")
+        time.sleep(0.10)
+        pyautogui.moveTo(x2, y2, duration=0.25)
+        time.sleep(0.08)
+        pyautogui.mouseUp(x=x2, y=y2, button="left")
+
+
 def capturar_tela_bgr() -> np.ndarray:
-    """Captura o monitor principal em formato BGR (OpenCV)."""
+    """Captura o monitor principal em formato BGR (OpenCV) sem warnings."""
     if mss is None:
         raise RuntimeError("Biblioteca 'mss' não instalada. Rode: pip install mss")
-    with mss.mss() as sct:
+    classe_mss = getattr(mss, "MSS", None) or mss.mss
+    with classe_mss() as sct:
         monitor = sct.monitors[1]
         img = np.array(sct.grab(monitor))
         return cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
@@ -314,24 +350,41 @@ def executar_clique_lance(
     move: chess.Move,
     caixa: Tuple[int, int, int, int],
     ia_eh_branca: bool,
-) -> None:
-    """Move suavemente, clica com SendInput na peça, aguarda e clica no destino."""
+    board_antes: chess.Board,
+) -> bool:
+    """Executa o lance (clique-e-clique + fallback arrastar-e-soltar) e confirma se moveu."""
     x1, y1 = casa_para_pixel(move.from_square, caixa, ia_eh_branca)
     x2, y2 = casa_para_pixel(move.to_square, caixa, ia_eh_branca)
+    grade_antes = grade_esperada_do_board(board_antes, ia_eh_branca)
 
-    _mover_mouse_suave(x1, y1, duracao=0.22)
-    time.sleep(0.08)
+    # Tentativa 1: Clique-e-clique suave via SendInput
+    _mover_mouse_suave(x1, y1, duracao=0.20)
+    time.sleep(0.06)
     _clique_sendinput(x1, y1, segurar_seg=0.11)
-    time.sleep(0.24)
+    time.sleep(0.22)
 
-    _mover_mouse_suave(x2, y2, duracao=0.24)
-    time.sleep(0.08)
+    _mover_mouse_suave(x2, y2, duracao=0.22)
+    time.sleep(0.06)
     _clique_sendinput(x2, y2, segurar_seg=0.11)
-    time.sleep(0.20)
-
     if move.promotion is not None:
         time.sleep(0.25)
         _clique_sendinput(x2, y2, segurar_seg=0.11)
+
+    time.sleep(0.28)
+    grade_depois = ler_grade_ocupacao(capturar_tela_bgr(), caixa)
+    if diferenca_grades(grade_antes, grade_depois) > 0:
+        return True
+
+    # Tentativa 2 (fallback automático): Arrastar e soltar a peça
+    print("  [Aviso] Clique simples não moveu; tentando arrastar-e-soltar...")
+    _arrastar_sendinput(x1, y1, x2, y2)
+    if move.promotion is not None:
+        time.sleep(0.25)
+        _clique_sendinput(x2, y2, segurar_seg=0.11)
+
+    time.sleep(0.28)
+    grade_depois2 = ler_grade_ocupacao(capturar_tela_bgr(), caixa)
+    return diferenca_grades(grade_antes, grade_depois2) > 0
 
 
 def motivo_fim_de_jogo(board: chess.Board) -> Optional[str]:
@@ -375,6 +428,7 @@ def rodar_partida_roblox(modelo, conhecimento: Dict) -> None:
             board.push(mv_inicial)
 
     frames_sem_tabuleiro = 0
+    falhas_clique = 0
 
     while True:
         if keyboard is not None and keyboard.is_pressed("f7"):
@@ -399,7 +453,20 @@ def rodar_partida_roblox(modelo, conhecimento: Dict) -> None:
                 return
 
             print(f"[IA - {nome_cor}] Jogando {lance.uci()}  ({motivo})")
-            executar_clique_lance(lance, caixa, ia_eh_branca)
+            moveu = executar_clique_lance(lance, caixa, ia_eh_branca, board)
+            if not moveu:
+                falhas_clique += 1
+                print(
+                    "  [Erro de Clique] O Roblox não registrou o lance. "
+                    "Confira se a janela do Roblox está em foco (ou rode o PowerShell como Administrador)."
+                )
+                if falhas_clique >= 2:
+                    print("[Parada] Pausando para evitar dessincronização. Aperte F6 quando estiver pronto.")
+                    return
+                time.sleep(0.6)
+                continue
+
+            falhas_clique = 0
             board.push(lance)
 
             fim = motivo_fim_de_jogo(board)
@@ -407,7 +474,7 @@ def rodar_partida_roblox(modelo, conhecimento: Dict) -> None:
                 print(f"\n[FIM INSTANTÂNEO] {fim}")
                 return
 
-            time.sleep(0.50)
+            time.sleep(0.40)
             continue
 
         time.sleep(INTERVALO_VERIFICACAO_SEG)
