@@ -22,6 +22,19 @@
     "vitoria": 10.0,
     "derrota": -10.0
   },
-  "aberturas": {},
+  "aberturas": {
+    "Abertura Italiana no cérebro da IA com os la": {
+      "significado": "Sequência ensinada pelo treinador: e2e4 e7e5 g1f3 b8c6 f1c4",
+      "lances_uci": [
+        "e2e4",
+        "e7e5",
+        "g1f3",
+        "b8c6",
+        "f1c4"
+      ],
+      "lado": "ambos",
+      "aprendida_em": "2026-12-09 15:03:29"
+    }
+  },
   "notas_professor": []
 }

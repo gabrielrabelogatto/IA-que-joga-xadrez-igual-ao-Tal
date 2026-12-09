@@ -46,7 +46,7 @@ GATILHOS_ACAO = {
     "ensinar_abertura": (
         "abertura", "defesa", "gambito", "linha", "variante", "siciliana",
         "italiana", "espanhola", "francesa", "caro", "india", "índia",
-        "ensin", "aprend",
+        "ensin", "aprend", "grav", "salv",
     ),
     "treinar_acelerado": (
         "trein", "exerc", "hora", "minut", "simul", "pratic", "evolu",
@@ -71,7 +71,25 @@ def _inferir_acao_por_texto(texto_usuario: str) -> Dict[str, Any] | None:
     """Garante execução real mesmo quando o modelo 3B esquece de emitir o JSON."""
     texto = texto_usuario.lower().strip()
 
-    # 1) Pedido explícito de treino (ex: "treina ele por 15 horas")
+    # 1) Pedido explícito de gravar/ensinar abertura com lances UCI no texto
+    lances_uci = re.findall(r"\b([a-h][1-8][a-h][1-8][qrbn]?)\b", texto)
+    if lances_uci and any(
+        p in texto for p in ("abertura", "defesa", "gambito", "linha", "grav", "salv", "ensin")
+    ):
+        m_nome = re.search(
+            r"(?:a|da|sobre a|sobre o)\s+((?:abertura|defesa|gambito)\s+[a-záéíóúâêôãõç\s]{2,35})",
+            texto_usuario,
+            flags=re.IGNORECASE,
+        )
+        nome = m_nome.group(1).strip(" .,") if m_nome else "Abertura Ensinada"
+        return {
+            "acao": "ensinar_abertura",
+            "nome": nome,
+            "significado": f"Sequência ensinada pelo treinador: {' '.join(lances_uci)}",
+            "lances_uci": lances_uci,
+        }
+
+    # 2) Pedido explícito de treino (ex: "treina ele por 15 horas")
     if any(p in texto for p in ("trein", "exerc")) and not any(
         p in texto for p in ("não trein", "nao trein", "sem trein", "só test", "so test")
     ):
@@ -85,15 +103,15 @@ def _inferir_acao_por_texto(texto_usuario: str) -> Dict[str, Any] | None:
             "foco": texto_usuario.strip()[:80],
         }
 
-    # 2) Pedido explícito de teste
+    # 3) Pedido explícito de teste
     if any(p in texto for p in ("testa", "teste", "avalia", "avaliar")):
         return {"acao": "testar_ia", "num_partidas": 10}
 
-    # 3) Pedido explícito de pesquisa na web
+    # 4) Pedido explícito de pesquisa na web
     if any(p in texto for p in ("pesquis", "busca na", "procura na")):
         return {"acao": "pesquisar_web", "consulta": texto_usuario.strip(), "lances_lichess": []}
 
-    # 4) Pedido explícito de reset
+    # 5) Pedido explícito de reset
     if any(p in texto for p in ("reset", "zerar o cerebro", "zerar o cérebro")):
         return {"acao": "resetar_cerebro"}
 
@@ -182,7 +200,6 @@ class SessaoTreinador:
         resposta = _chamar_ollama(self.historico)
         acao = _extrair_acao(resposta)
 
-        # Se o modelo 3B esqueceu o JSON e tentou responder só com texto num pedido claro de treino/teste, força a ação real
         if not acao:
             acao_forcada = _inferir_acao_por_texto(texto_usuario)
             if acao_forcada:
