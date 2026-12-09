@@ -1,22 +1,29 @@
 """Jogador Autônomo para o Xadrez do Roblox (CHECKMATE!) — Ativado por F6.
 
-Como funciona:
-- Fica em espera no terminal. Ao apertar F6 (com o Roblox aberto):
-  1. Detecta automaticamente se o tabuleiro 8x8 do CHECKMATE! está na tela.
-  2. Identifica automaticamente se a IA está jogando de Brancas ou de Pretas.
-  3. Usa o seu cérebro PyTorch + Buscador Alfa-Beta + Aberturas ensinadas.
-  4. Acompanha os lances do adversário comparando o estado das 64 casas com os lances legais.
-  5. Para INSTANTANEAMENTE ao detectar xeque-mate, afogamento, empate, fim da tela ou F7.
+Usa DPI-Awareness + SendInput nativo do Windows (nível de hardware) para que o
+Roblox registre os cliques com 100% de precisão mesmo em telas com escala (125%/150%).
 
-Dependências extras (Windows):
+Dependências:
     pip install mss opencv-python pyautogui keyboard
 """
+import ctypes
+import sys
 import time
 from typing import Dict, List, Optional, Tuple
 
 import chess
 import cv2
 import numpy as np
+
+# Garante coordenadas 1:1 entre a captura de tela (mss) e o mouse no Windows 10/11
+if sys.platform == "win32":
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
 try:
     import keyboard
@@ -31,7 +38,6 @@ except ImportError:
 try:
     import pyautogui
     pyautogui.FAILSAFE = True
-    pyautogui.PAUSE = 0.08
 except ImportError:
     pyautogui = None
 
@@ -39,9 +45,78 @@ from buscador import escolher_melhor_lance
 from cerebro import carregar_ou_criar_cerebro
 from memoria import carregar_conhecimento
 
-# Profundidade da busca Alfa-Beta durante a partida (2 = instantâneo, 3 = mais forte)
 PROFUNDIDADE_BUSCA = 2
 INTERVALO_VERIFICACAO_SEG = 0.35
+
+# --- Estruturas nativas do Windows SendInput para clique aceito pelo Roblox ---
+if sys.platform == "win32":
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", ctypes.c_long),
+            ("dy", ctypes.c_long),
+            ("mouseData", ctypes.c_ulong),
+            ("dwFlags", ctypes.c_ulong),
+            ("time", ctypes.c_ulong),
+            ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [("mi", _MOUSEINPUT)]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_ulong), ("union", _INPUT_UNION)]
+
+    _INPUT_MOUSE = 0
+    _MOUSEEVENTF_LEFTDOWN = 0x0002
+    _MOUSEEVENTF_LEFTUP = 0x0004
+
+
+def _mover_mouse_suave(x_dest: int, y_dest: int, duracao: float = 0.22) -> None:
+    """Move o cursor suavemente em passos até (x_dest, y_dest)."""
+    if sys.platform == "win32":
+        pt = ctypes.wintypes.POINT() if hasattr(ctypes, "wintypes") else None
+        if pt is None:
+            import ctypes.wintypes
+            pt = ctypes.wintypes.POINT()
+        ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+        x_ini, y_ini = pt.x, pt.y
+        passos = max(8, int(duracao / 0.015))
+        for i in range(1, passos + 1):
+            t = i / float(passos)
+            nx = int(x_ini + (x_dest - x_ini) * t)
+            ny = int(y_ini + (y_dest - y_ini) * t)
+            ctypes.windll.user32.SetCursorPos(nx, ny)
+            time.sleep(duracao / passos)
+    elif pyautogui is not None:
+        pyautogui.moveTo(x_dest, y_dest, duration=duracao)
+
+
+def _clique_sendinput(x: int, y: int, segurar_seg: float = 0.11) -> None:
+    """Envia clique esquerdo via SendInput (hardware-level) reconhecido pelo Roblox."""
+    if sys.platform == "win32":
+        ctypes.windll.user32.SetCursorPos(int(x), int(y))
+        time.sleep(0.03)
+
+        extra = ctypes.c_ulong(0)
+        down = _INPUT(
+            type=_INPUT_MOUSE,
+            union=_INPUT_UNION(
+                mi=_MOUSEINPUT(0, 0, 0, _MOUSEEVENTF_LEFTDOWN, 0, ctypes.pointer(extra))
+            ),
+        )
+        up = _INPUT(
+            type=_INPUT_MOUSE,
+            union=_INPUT_UNION(
+                mi=_MOUSEINPUT(0, 0, 0, _MOUSEEVENTF_LEFTUP, 0, ctypes.pointer(extra))
+            ),
+        )
+        ctypes.windll.user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(_INPUT))
+        time.sleep(segurar_seg)
+        ctypes.windll.user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(_INPUT))
+    elif pyautogui is not None:
+        pyautogui.mouseDown(x=x, y=y, button="left")
+        time.sleep(segurar_seg)
+        pyautogui.mouseUp(x=x, y=y, button="left")
 
 
 def capturar_tela_bgr() -> np.ndarray:
@@ -235,41 +310,28 @@ def casa_para_pixel(
     return px, py
 
 
-def _clique_firme(x: int, y: int) -> None:
-    """Pressiona e solta o botão com pausa para o Roblox registrar a seleção da peça."""
-    pyautogui.mouseDown(x=x, y=y, button="left")
-    time.sleep(0.09)
-    pyautogui.mouseUp(x=x, y=y, button="left")
-
-
 def executar_clique_lance(
     move: chess.Move,
     caixa: Tuple[int, int, int, int],
     ia_eh_branca: bool,
 ) -> None:
-    """Executa o lance no Roblox movendo o mouse devagar, clicando, esperando e movendo até o destino."""
-    if pyautogui is None:
-        raise RuntimeError("Biblioteca 'pyautogui' não instalada. Rode: pip install pyautogui")
-
+    """Move suavemente, clica com SendInput na peça, aguarda e clica no destino."""
     x1, y1 = casa_para_pixel(move.from_square, caixa, ia_eh_branca)
     x2, y2 = casa_para_pixel(move.to_square, caixa, ia_eh_branca)
 
-    # 1) Vai até a peça de origem e seleciona com clique firme
-    pyautogui.moveTo(x1, y1, duration=0.18)
+    _mover_mouse_suave(x1, y1, duracao=0.22)
     time.sleep(0.08)
-    _clique_firme(x1, y1)
-    time.sleep(0.22)
+    _clique_sendinput(x1, y1, segurar_seg=0.11)
+    time.sleep(0.24)
 
-    # 2) Move o mouse até a casa de destino e clica firme para soltar/mover
-    pyautogui.moveTo(x2, y2, duration=0.22)
+    _mover_mouse_suave(x2, y2, duracao=0.24)
     time.sleep(0.08)
-    _clique_firme(x2, y2)
+    _clique_sendinput(x2, y2, segurar_seg=0.11)
     time.sleep(0.20)
 
-    # 3) Se for promoção de peão, confirma a Dama no menu de promoção
     if move.promotion is not None:
         time.sleep(0.25)
-        _clique_firme(x2, y2)
+        _clique_sendinput(x2, y2, segurar_seg=0.11)
 
 
 def motivo_fim_de_jogo(board: chess.Board) -> Optional[str]:
@@ -375,7 +437,7 @@ def rodar_partida_roblox(modelo, conhecimento: Dict) -> None:
 
 
 def main() -> None:
-    if keyboard is None or mss is None or pyautogui is None:
+    if keyboard is None or mss is None:
         print(
             "[Erro] Instale as bibliotecas de visão e controle antes de rodar:\n"
             "  pip install mss opencv-python pyautogui keyboard"
