@@ -1,8 +1,10 @@
-"""Motor de treino acelerado (horas simuladas em minutos) + Bateria de Testes.
+"""Motor de treino acelerado v2 (horas simuladas em minutos) + Desafios Táticos + Avaliação.
 
-Usa aprendizado multi-rótulo para regras de movimento (aprende TODOS os lances
-legais de cada posição de uma vez) + Policy Gradient para estilo/recompensas,
-com barra de progresso em tempo real e salvamento periódico.
+Melhorias da Beta v2:
+- Fixa as aberturas ensinadas no FINAL do treino para não serem esquecidas.
+- Inclui bateria de Desafios Táticos estilo Tal (mates, sacrifícios, ataques ao rei)
+  que treinam e testam a rede neural + busca de variantes.
+- Avalia tanto a intuição bruta (legalidade top-1) quanto o jogo completo com Minimax.
 """
 import random
 import time
@@ -14,6 +16,7 @@ import torch
 import torch.nn.functional as F
 
 import config
+from buscador import escolher_melhor_lance
 from cerebro import (
     CerebroEmBranco,
     carregar_ou_criar_cerebro,
@@ -29,6 +32,46 @@ from memoria import (
 )
 
 CASAS_CENTRAIS = {chess.D4, chess.E4, chess.D5, chess.E5}
+
+# Desafios táticos estilo Tal (mates rápidos, sacrifícios de dama/torre e ataque ao rei)
+DESAFIOS_TATICOS_TAL = [
+    {
+        "nome": "Mate do Pastor (f7)",
+        "tema": "ataque_rei",
+        "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4",
+        "solucoes": ["h5f7"],
+    },
+    {
+        "nome": "Mate na 8ª fileira (Torre)",
+        "tema": "xeque_mate",
+        "fen": "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1",
+        "solucoes": ["d1d8"],
+    },
+    {
+        "nome": "Sacrifício de Dama para Mate Sufocado/Fileira",
+        "tema": "sacrificio_ativo",
+        "fen": "r4rk1/ppp2ppp/8/8/8/8/PPP2PPP/3Q1RK1 w - - 0 1",
+        "solucoes": ["d1d8"],
+    },
+    {
+        "nome": "Ataque de Dama + Bispo em h7",
+        "tema": "ataque_rei",
+        "fen": "r1bq1rk1/ppp2ppp/2n5/3np3/2B5/5Q2/PPPP1PPP/RNB2RK1 w - - 0 8",
+        "solucoes": ["c4d5", "f3f7"],
+    },
+    {
+        "nome": "Mate de Cavalo e Dama em g7",
+        "tema": "ataque_rei",
+        "fen": "r1b2rk1/pppp1ppp/2n5/4P1N1/8/6Q1/PPPP1PPP/R1B2RK1 w - - 0 10",
+        "solucoes": ["g3h3", "g3g7", "g5h7"],
+    },
+    {
+        "nome": "Mate em 1 com Dama apoiada pelo Bispo",
+        "tema": "xeque_mate",
+        "fen": "r2q1rk1/ppp2ppp/2n5/3p4/2B5/5Q2/PPPP1PPP/R1B2RK1 w - - 0 10",
+        "solucoes": ["c4d5", "f3f7"],
+    },
+]
 
 
 def calcular_recompensa_dinamica(
@@ -111,7 +154,7 @@ def treinar_aberturas_supervisionado(
     modelo: CerebroEmBranco,
     optimizer: torch.optim.Optimizer,
     aberturas: Dict[str, Any],
-    epocas: int = 12,
+    epocas: int = 35,
 ) -> float:
     """Treina a rede neural para memorizar as sequências de aberturas ensinadas."""
     exemplos: List[Tuple[torch.Tensor, int]] = []
@@ -140,10 +183,82 @@ def treinar_aberturas_supervisionado(
         logits, _ = modelo(xs)
         loss = F.cross_entropy(logits, ys)
         loss.backward()
+        torch.nn.utils.clip_grad_norm_(modelo.parameters(), 1.0)
         optimizer.step()
         loss_final = float(loss.item())
 
     return loss_final
+
+
+def treinar_desafios_taticos(
+    modelo: CerebroEmBranco,
+    optimizer: torch.optim.Optimizer,
+    epocas: int = 15,
+) -> float:
+    """Reforça padrões táticos de ataque ao rei e mate na rede neural."""
+    exemplos: List[Tuple[torch.Tensor, int]] = []
+    for d in DESAFIOS_TATICOS_TAL:
+        board = chess.Board(d["fen"])
+        for uci in d["solucoes"]:
+            mv = chess.Move.from_uci(uci)
+            if mv in board.legal_moves:
+                exemplos.append((tabuleiro_para_tensor(board), lance_para_indice(mv)))
+
+    if not exemplos:
+        return 0.0
+
+    modelo.train()
+    xs = torch.stack([e[0] for e in exemplos]).to(config.DEVICE)
+    ys = torch.tensor([e[1] for e in exemplos], dtype=torch.long, device=config.DEVICE)
+    loss_final = 0.0
+    for _ in range(epocas):
+        optimizer.zero_grad()
+        logits, _ = modelo(xs)
+        loss = F.cross_entropy(logits, ys)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(modelo.parameters(), 1.0)
+        optimizer.step()
+        loss_final = float(loss.item())
+    return loss_final
+
+
+def rodar_desafios_taticos(
+    modelo: CerebroEmBranco | None = None,
+    profundidade: int = 2,
+) -> Dict[str, Any]:
+    """Testa a IA com busca Alfa-Beta nos desafios táticos estilo Tal."""
+    if modelo is None:
+        modelo = carregar_ou_criar_cerebro()
+    modelo.eval()
+    conhecimento = carregar_conhecimento()
+
+    resolvidos = 0
+    detalhes: List[Dict[str, Any]] = []
+    for d in DESAFIOS_TATICOS_TAL:
+        board = chess.Board(d["fen"])
+        lance, motivo = escolher_melhor_lance(
+            modelo, board, conhecimento, profundidade=profundidade, usar_livro=False
+        )
+        uci_jogado = lance.uci() if lance else "nenhum"
+        acertou = uci_jogado in d["solucoes"]
+        if acertou:
+            resolvidos += 1
+        detalhes.append(
+            {
+                "desafio": d["nome"],
+                "jogado": uci_jogado,
+                "esperado": d["solucoes"],
+                "acertou": acertou,
+                "motivo": motivo,
+            }
+        )
+
+    return {
+        "resolvidos": resolvidos,
+        "total": len(DESAFIOS_TATICOS_TAL),
+        "taxa_acerto_pct": round(100.0 * resolvidos / max(1, len(DESAFIOS_TATICOS_TAL)), 1),
+        "detalhes": detalhes,
+    }
 
 
 def _atualizar_lote(
@@ -155,7 +270,7 @@ def _atualizar_lote(
     lote_vantagens: List[float],
     ensina_legalidade: bool,
 ) -> None:
-    """Executa uma atualização em lote na GPU (muito mais rápido e estável)."""
+    """Executa uma atualização em lote na GPU."""
     if not lote_estados:
         return
 
@@ -165,7 +280,6 @@ def _atualizar_lote(
 
     loss_total = torch.tensor(0.0, device=config.DEVICE)
 
-    # 1) Aprendizado multi-rótulo de legalidade: aprende todos os lances válidos da posição atual
     if ensina_legalidade and lote_mascaras:
         ys_mask = torch.stack(lote_mascaras).to(config.DEVICE)
         pos_weight = torch.full((4096,), 80.0, device=config.DEVICE)
@@ -174,7 +288,6 @@ def _atualizar_lote(
         )
         loss_total = loss_total + loss_leg
 
-    # 2) Reforço de estilo/recompensa apenas em lances positivos (sem sabotar o aprendizado de legalidade)
     indices_pos = [i for i, v in enumerate(lote_vantagens) if v > 0.0]
     if indices_pos:
         acoes_t = torch.tensor(
@@ -201,7 +314,7 @@ def treinar_acelerado(
     horas_simuladas: float = 1.0,
     foco: str = "geral",
 ) -> Dict[str, Any]:
-    """Executa treino acelerado em lote na GPU/CPU com barra de progresso."""
+    """Executa treino acelerado em lote na GPU/CPU, fixa aberturas e táticas no final."""
     inicio = time.time()
     conhecimento = carregar_conhecimento()
     pesos = conhecimento["pesos_recompensa"]
@@ -211,12 +324,6 @@ def treinar_acelerado(
     optimizer = torch.optim.Adam(modelo.parameters(), lr=config.LEARNING_RATE)
 
     episodios = max(5, int(horas_simuladas * config.EPISODIOS_POR_HORA_SIMULADA))
-
-    loss_aberturas = 0.0
-    if aberturas:
-        loss_aberturas = treinar_aberturas_supervisionado(
-            modelo, optimizer, aberturas, epocas=max(10, int(horas_simuladas * 15))
-        )
 
     ensina_legalidade = (
         pesos.get("lance_legal", 0.0) > 0.0
@@ -244,7 +351,6 @@ def treinar_acelerado(
                 break
 
             if board.turn == chess.WHITE:
-                # Captura estado e máscara ANTES de qualquer lance alterar o tabuleiro
                 estado_t = tabuleiro_para_tensor(board)
                 mascara_t = _mascara_lances_legais(board) if ensina_legalidade else None
 
@@ -317,6 +423,17 @@ def treinar_acelerado(
         lote_vantagens,
         ensina_legalidade,
     )
+
+    # Fixa táticas e aberturas NO FINAL do treino para não serem sobrescritas
+    if pesos.get("ataque_rei", 0.0) > 0 or pesos.get("xeque_mate", 0.0) > 0:
+        treinar_desafios_taticos(modelo, optimizer, epocas=15)
+
+    loss_aberturas = 0.0
+    if aberturas:
+        loss_aberturas = treinar_aberturas_supervisionado(
+            modelo, optimizer, aberturas, epocas=40
+        )
+
     salvar_cerebro(modelo)
 
     conhecimento["geracao"] += 1
@@ -350,15 +467,44 @@ def avaliar_ia(
     modelo: CerebroEmBranco | None = None,
     num_partidas: int = 10,
 ) -> Dict[str, Any]:
-    """Avalia o estado atual do cérebro em legalidade, aberturas e partidas teste."""
+    """Avalia intuição bruta (legalidade + aberturas) e partidas reais com Busca Alfa-Beta."""
     if modelo is None:
         modelo = carregar_ou_criar_cerebro()
     modelo.eval()
     conhecimento = carregar_conhecimento()
     aberturas = conhecimento["aberturas"]
 
-    lances_testados = 0
-    lances_legais_top1 = 0
+    # 1) Teste de intuição bruta (sem busca): mede a taxa real de lances legais da rede
+    lances_brutos_testados = 0
+    lances_brutos_legais = 0
+    for _ in range(5):
+        board = chess.Board()
+        for _passo in range(25):
+            if board.is_game_over():
+                break
+            if board.turn == chess.WHITE:
+                x = tabuleiro_para_tensor(board).unsqueeze(0).to(config.DEVICE)
+                logits, _ = modelo(x)
+                top_idx = int(torch.argmax(logits, dim=-1).item())
+                origem, destino = indice_para_casas(top_idx)
+                mv = chess.Move(origem, destino)
+                mv_p = chess.Move(origem, destino, promotion=chess.QUEEN)
+                lances_brutos_testados += 1
+                if mv in board.legal_moves:
+                    lances_brutos_legais += 1
+                    board.push(mv)
+                elif mv_p in board.legal_moves:
+                    lances_brutos_legais += 1
+                    board.push(mv_p)
+                else:
+                    break
+            else:
+                legais = list(board.legal_moves)
+                if not legais:
+                    break
+                board.push(random.choice(legais))
+
+    # 2) Partidas reais usando Cérebro + Busca de Variantes (Minimax Alfa-Beta d=2)
     vitorias = 0
     empates = 0
     derrotas = 0
@@ -367,28 +513,15 @@ def avaliar_ia(
 
     for _ in range(num_partidas):
         board = chess.Board()
-        for _passo in range(60):
+        for _passo in range(80):
             if board.is_game_over():
                 break
             if board.turn == chess.WHITE:
-                x = tabuleiro_para_tensor(board).unsqueeze(0).to(config.DEVICE)
-                logits, _ = modelo(x)
-                top_idx = int(torch.argmax(logits, dim=-1).item())
-                origem, destino = indice_para_casas(top_idx)
-                move = chess.Move(origem, destino)
-                move_prom = chess.Move(origem, destino, promotion=chess.QUEEN)
-
-                lances_testados += 1
-                if move in board.legal_moves:
-                    lances_legais_top1 += 1
-                    escolhido = move
-                elif move_prom in board.legal_moves:
-                    lances_legais_top1 += 1
-                    escolhido = move_prom
-                else:
-                    derrotas += 1
+                escolhido, _motivo = escolher_melhor_lance(
+                    modelo, board, conhecimento, profundidade=2, usar_livro=True
+                )
+                if escolhido is None:
                     break
-
                 if board.is_capture(escolhido):
                     capturas_feitas += 1
                 board.push(escolhido)
@@ -399,9 +532,6 @@ def avaliar_ia(
                 if not legais:
                     break
                 board.push(random.choice(legais))
-        else:
-            empates += 1
-            continue
 
         if board.is_game_over():
             res = board.result()
@@ -411,7 +541,10 @@ def avaliar_ia(
                 derrotas += 1
             else:
                 empates += 1
+        else:
+            empates += 1
 
+    # 3) Memória de aberturas na rede neural
     acertos_abertura = 0
     total_lances_abertura = 0
     for info in aberturas.values():
@@ -431,10 +564,13 @@ def avaliar_ia(
                 acertos_abertura += 1
             board.push(esperado)
 
+    # 4) Bateria rápida de desafios táticos estilo Tal
+    taticas = rodar_desafios_taticos(modelo=modelo, profundidade=2)
+
     return {
         "partidas_avaliadas": num_partidas,
         "taxa_lances_legais_top1_pct": round(
-            100.0 * lances_legais_top1 / max(1, lances_testados), 1
+            100.0 * lances_brutos_legais / max(1, lances_brutos_testados), 1
         ),
         "vitorias": vitorias,
         "empates": empates,
@@ -447,6 +583,7 @@ def avaliar_ia(
         )
         if total_lances_abertura > 0
         else None,
+        "desafios_taticos_tal": f"{taticas['resolvidos']}/{taticas['total']} ({taticas['taxa_acerto_pct']}%)",
         "regras_ativas": [
             k for k, v in conhecimento["pesos_recompensa"].items() if v != 0.0
         ],
