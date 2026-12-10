@@ -119,7 +119,7 @@ def main() -> None:
             partes = low.split()
             epocas = int(partes[1]) if len(partes) > 1 else 4
             usar_sf = localizar_stockfish() is not None
-            res = treinar_com_pgn(epocas=epocas, max_partidas=300, usar_stockfish_avaliador=usar_sf)
+            res = treinar_com_pgn(epocas=epocas, max_partidas=3000, usar_stockfish_avaliador=usar_sf)
             print("\n[Resultado do Treino por PGN]:")
             print(json.dumps(res, ensure_ascii=False, indent=2))
             continue
