@@ -1,7 +1,7 @@
 {
-  "geracao": 11,
-  "horas_simuladas_totais": 335.0,
-  "partidas_treinadas": 15831,
+  "geracao": 12,
+  "horas_simuladas_totais": 340.0,
+  "partidas_treinadas": 15891,
   "regras_ensinadas": [
     {
       "nome": "Movimento das Peças",
