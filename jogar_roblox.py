@@ -48,7 +48,7 @@ from buscador import escolher_melhor_lance
 from cerebro import carregar_ou_criar_cerebro
 from memoria import carregar_conhecimento
 
-PROFUNDIDADE_BUSCA = 2
+PROFUNDIDADE_BUSCA = 3
 INTERVALO_VERIFICACAO_SEG = 0.35
 
 # --- Estruturas nativas do Windows SendInput (hardware-level para Roblox) ---
