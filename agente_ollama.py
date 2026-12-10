@@ -34,6 +34,20 @@ AÇÕES VÁLIDAS (use ```acao ... ``` quando for executar):
 - Resetar cérebro: {"acao": "resetar_cerebro"}
 """
 
+CHAVES_PESO_VALIDAS = (
+    "lance_legal",
+    "penalidade_lance_ilegal",
+    "captura",
+    "xeque",
+    "xeque_mate",
+    "ataque_rei",
+    "sacrificio_ativo",
+    "controle_centro",
+    "desenvolvimento",
+    "vitoria",
+    "derrota",
+)
+
 GATILHOS_ACAO = {
     "pesquisar_web": (
         "pesquis", "busc", "procur", "internet", "web", "google", "lichess",
@@ -46,6 +60,7 @@ GATILHOS_ACAO = {
     "ensinar_abertura": (
         "abertura", "defesa", "gambito", "linha", "variante", "siciliana",
         "italiana", "espanhola", "francesa", "caro", "india", "índia",
+        "escoc", "benoni", "londres", "inglesa", "ataque",
         "ensin", "aprend", "grav", "salv",
     ),
     "treinar_acelerado": (
@@ -67,55 +82,112 @@ def _acao_autorizada(tipo_acao: str, texto_usuario: str) -> bool:
     return any(palavra in texto for palavra in gatilhos)
 
 
-def _inferir_acao_por_texto(texto_usuario: str) -> Dict[str, Any] | None:
-    """Garante execução real mesmo quando o modelo 3B esquece de emitir o JSON."""
-    texto = texto_usuario.lower().strip()
+def _extrair_nome_abertura(trecho: str) -> str:
+    """Extrai o nome limpo de abertura/gambito/defesa/ataque sem cortar errado."""
+    m = re.search(
+        r"\b((?:abertura|defesa|gambito|ataque|siciliana)\s+[a-záéíóúâêôãõç0-9\-\s]{2,45}?)"
+        r"(?=\s+(?:no cérebro|no cerebro|com os lances|com lances|lances|\(|:|;|$))",
+        trecho,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        return m.group(1).strip(" .,:;")
+    return "Abertura Ensinada"
 
-    # 1) Pedido explícito de gravar/ensinar abertura com lances UCI no texto
-    lances_uci = re.findall(r"\b([a-h][1-8][a-h][1-8][qrbn]?)\b", texto)
-    if lances_uci and any(
-        p in texto for p in ("abertura", "defesa", "gambito", "linha", "grav", "salv", "ensin")
-    ):
-        m_nome = re.search(
-            r"(?:a|da|sobre a|sobre o)\s+((?:abertura|defesa|gambito)\s+[a-záéíóúâêôãõç\s]{2,35})",
-            texto_usuario,
+
+def _extrair_pesos_do_texto(texto: str) -> Dict[str, float]:
+    """Extrai pares como 'ataque_rei (7.0)' ou 'ataque_rei: 7.0' do texto do usuário."""
+    pesos: Dict[str, float] = {}
+    for chave in CHAVES_PESO_VALIDAS:
+        m = re.search(
+            rf"\b{chave}\b\s*(?:\(|:|=)?\s*(-?\d+(?:[.,]\d+)?)\)?",
+            texto,
             flags=re.IGNORECASE,
         )
-        nome = m_nome.group(1).strip(" .,") if m_nome else "Abertura Ensinada"
-        return {
-            "acao": "ensinar_abertura",
-            "nome": nome,
-            "significado": f"Sequência ensinada pelo treinador: {' '.join(lances_uci)}",
-            "lances_uci": lances_uci,
-        }
+        if m:
+            pesos[chave] = float(m.group(1).replace(",", "."))
+    return pesos
 
-    # 2) Pedido explícito de treino (ex: "treina ele por 15 horas")
-    if any(p in texto for p in ("trein", "exerc")) and not any(
-        p in texto for p in ("não trein", "nao trein", "sem trein", "só test", "so test")
+
+def _inferir_acoes_em_lote(texto_usuario: str) -> List[Dict[str, Any]]:
+    """Extrai uma ou múltiplas ações (aberturas + regras) direto do texto do usuário."""
+    acoes: List[Dict[str, Any]] = []
+    texto = texto_usuario.strip()
+    texto_low = texto.lower()
+
+    # 1) Múltiplas linhas/blocos de aberturas com lances UCI no mesmo prompt (separados por ';' ou quebra de linha)
+    segmentos = [s.strip() for s in re.split(r"[;\n]+", texto) if s.strip()]
+    for seg in segmentos:
+        lances_uci = re.findall(r"\b([a-h][1-8][a-h][1-8][qrbn]?)\b", seg.lower())
+        if lances_uci and any(
+            p in seg.lower()
+            for p in (
+                "abertura", "defesa", "gambito", "ataque", "siciliana",
+                "linha", "grav", "salv", "ensin",
+            )
+        ):
+            nome = _extrair_nome_abertura(seg)
+            acoes.append(
+                {
+                    "acao": "ensinar_abertura",
+                    "nome": nome,
+                    "significado": seg[:220],
+                    "lances_uci": lances_uci,
+                }
+            )
+
+    # 2) Regras/pesos explícitos no texto (ex: "ataque_rei (7.0) sacrificio_ativo (6.0)")
+    pesos = _extrair_pesos_do_texto(texto)
+    if pesos and any(
+        p in texto_low for p in ("regra", "estilo", "tal", "peso", "ensin", "aplica", "grav")
     ):
-        m_horas = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:h|hora|horas)\b", texto)
+        m_regra = re.search(
+            r"(?:regra|estilo)\s+([a-záéíóúâêôãõç0-9\s\-]{3,45}?)(?=\s*[:\(,;]|\s+com\s+|\s+dê\s+|$)",
+            texto,
+            flags=re.IGNORECASE,
+        )
+        nome_regra = m_regra.group(1).strip(" .,:;") if m_regra else "DNA Mikhail Tal"
+        acoes.append(
+            {
+                "acao": "ensinar_regra",
+                "nome": nome_regra,
+                "descricao": texto[:300],
+                "pesos": pesos,
+            }
+        )
+
+    if acoes:
+        return acoes
+
+    # 3) Pedido explícito de treino
+    if any(p in texto_low for p in ("trein", "exerc")) and not any(
+        p in texto_low for p in ("não trein", "nao trein", "sem trein", "só test", "so test")
+    ):
+        m_horas = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:h|hora|horas)\b", texto_low)
         if not m_horas:
-            m_horas = re.search(r"(\d+(?:[.,]\d+)?)", texto)
+            m_horas = re.search(r"(\d+(?:[.,]\d+)?)", texto_low)
         horas = float(m_horas.group(1).replace(",", ".")) if m_horas else 1.0
-        return {
-            "acao": "treinar_acelerado",
-            "horas_simuladas": horas,
-            "foco": texto_usuario.strip()[:80],
-        }
+        return [
+            {
+                "acao": "treinar_acelerado",
+                "horas_simuladas": horas,
+                "foco": texto[:80],
+            }
+        ]
 
-    # 3) Pedido explícito de teste
-    if any(p in texto for p in ("testa", "teste", "avalia", "avaliar")):
-        return {"acao": "testar_ia", "num_partidas": 10}
+    # 4) Pedido explícito de teste
+    if any(p in texto_low for p in ("testa", "teste", "avalia", "avaliar")):
+        return [{"acao": "testar_ia", "num_partidas": 10}]
 
-    # 4) Pedido explícito de pesquisa na web
-    if any(p in texto for p in ("pesquis", "busca na", "procura na")):
-        return {"acao": "pesquisar_web", "consulta": texto_usuario.strip(), "lances_lichess": []}
+    # 5) Pedido explícito de pesquisa na web
+    if any(p in texto_low for p in ("pesquis", "busca na", "procura na")):
+        return [{"acao": "pesquisar_web", "consulta": texto, "lances_lichess": []}]
 
-    # 5) Pedido explícito de reset
-    if any(p in texto for p in ("reset", "zerar o cerebro", "zerar o cérebro")):
-        return {"acao": "resetar_cerebro"}
+    # 6) Pedido explícito de reset
+    if any(p in texto_low for p in ("reset", "zerar o cerebro", "zerar o cérebro")):
+        return [{"acao": "resetar_cerebro"}]
 
-    return None
+    return []
 
 
 def _limpar_blocos_acao(texto: str) -> str:
@@ -197,30 +269,41 @@ class SessaoTreinador:
                 "content": f"{self._contexto_atual()}\n\nUsuário: {texto_usuario}",
             }
         )
-        resposta = _chamar_ollama(self.historico)
-        acao = _extrair_acao(resposta)
 
-        if not acao:
-            acao_forcada = _inferir_acao_por_texto(texto_usuario)
-            if acao_forcada:
-                acao = acao_forcada
-            else:
-                self.historico.append({"role": "assistant", "content": resposta})
-                return resposta
+        # Primeiro verifica se o usuário mandou um lote explícito (várias aberturas / pesos / treino)
+        acoes_lote = _inferir_acoes_em_lote(texto_usuario)
+        if len(acoes_lote) > 1 or (
+            len(acoes_lote) == 1
+            and acoes_lote[0]["acao"] in ("ensinar_abertura", "ensinar_regra")
+        ):
+            resultados = [self._executar_acao(a) for a in acoes_lote]
+            resultado_acao: Dict[str, Any] = (
+                {"acoes_executadas": resultados} if len(resultados) > 1 else resultados[0]
+            )
+        else:
+            resposta = _chamar_ollama(self.historico)
+            acao = _extrair_acao(resposta)
 
-        tipo_acao = acao.get("acao", "")
-        if not _acao_autorizada(tipo_acao, texto_usuario):
-            texto_limpo = _limpar_blocos_acao(resposta)
-            if not texto_limpo:
-                texto_limpo = (
-                    "Opa! Tudo pronto por aqui. O cérebro da IA está esperando suas "
-                    "instruções — quer fazer um teste a frio, ensinar as regras básicas "
-                    "ou pesquisar alguma abertura?"
-                )
-            self.historico.append({"role": "assistant", "content": texto_limpo})
-            return texto_limpo
+            if not acao:
+                if acoes_lote:
+                    acao = acoes_lote[0]
+                else:
+                    self.historico.append({"role": "assistant", "content": resposta})
+                    return resposta
 
-        resultado_acao = self._executar_acao(acao)
+            tipo_acao = acao.get("acao", "")
+            if not _acao_autorizada(tipo_acao, texto_usuario):
+                texto_limpo = _limpar_blocos_acao(resposta)
+                if not texto_limpo:
+                    texto_limpo = (
+                        "Opa! Tudo pronto por aqui. O cérebro da IA está esperando suas "
+                        "instruções — quer fazer um teste a frio, ensinar as regras básicas "
+                        "ou pesquisar alguma abertura?"
+                    )
+                self.historico.append({"role": "assistant", "content": texto_limpo})
+                return texto_limpo
+
+            resultado_acao = self._executar_acao(acao)
 
         self.historico.append(
             {
