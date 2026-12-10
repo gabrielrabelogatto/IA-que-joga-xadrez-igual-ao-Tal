@@ -279,5 +279,41 @@
       "geracao_atual": 8
     },
     "data": "2026-12-09 18:56:14"
+  },
+  {
+    "partidas_avaliadas": 10,
+    "taxa_lances_legais_top1_pct": 90.0,
+    "vitorias": 10,
+    "empates": 0,
+    "derrotas": 0,
+    "capturas_feitas": 67,
+    "xeques_dados": 38,
+    "aberturas_ensinadas_total": 5,
+    "acerto_aberturas_pct": 75.0,
+    "desafios_taticos_tal": "4/6 (66.7%)",
+    "regras_ativas": [
+      "lance_legal",
+      "penalidade_lance_ilegal",
+      "captura",
+      "xeque",
+      "xeque_mate",
+      "ataque_rei",
+      "sacrificio_ativo",
+      "controle_centro",
+      "desenvolvimento",
+      "vitoria",
+      "derrota"
+    ],
+    "treino": {
+      "horas_simuladas": 20.0,
+      "tempo_real_segundos": 111.01,
+      "episodios_rodados": 800,
+      "foco": "Agora treina a IA por 20 horas simuladas focada no repertório do Gambito Escocês",
+      "loss_aberturas": 0.5595,
+      "taxa_legalidade_durante_treino_pct": 65.9,
+      "recompensa_media_por_episodio": 24.146,
+      "geracao_atual": 9
+    },
+    "data": "2026-12-09 21:11:20"
   }
 ]

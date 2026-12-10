@@ -1,7 +1,7 @@
 {
-  "geracao": 8,
-  "horas_simuladas_totais": 215.0,
-  "partidas_treinadas": 8600,
+  "geracao": 9,
+  "horas_simuladas_totais": 235.0,
+  "partidas_treinadas": 9400,
   "regras_ensinadas": [
     {
       "nome": "Movimento das Peças",
@@ -34,6 +34,61 @@
       ],
       "lado": "ambos",
       "aprendida_em": "2026-12-09 15:03:29"
+    },
+    "Abertura Ensinada": {
+      "significado": "Sequência ensinada pelo treinador: e2e4 e7e6 d2d4 d7d5 b1c3 g8f6 c1g5",
+      "lances_uci": [
+        "e2e4",
+        "e7e6",
+        "d2d4",
+        "d7d5",
+        "b1c3",
+        "g8f6",
+        "c1g5"
+      ],
+      "lado": "ambos",
+      "aprendida_em": "2026-12-09 21:01:51"
+    },
+    "Defesa Benoni Moderna no cérebro da IA com": {
+      "significado": "Sequência ensinada pelo treinador: d2d4 g8f6 c2c4 c7c5 d4d5 e7e6 b1c3 e6d5 c4d5 d7d6",
+      "lances_uci": [
+        "d2d4",
+        "g8f6",
+        "c2c4",
+        "c7c5",
+        "d4d5",
+        "e7e6",
+        "b1c3",
+        "e6d5",
+        "c4d5",
+        "d7d6"
+      ],
+      "lado": "ambos",
+      "aprendida_em": "2026-12-09 21:03:08"
+    },
+    "Defesa Contra Londres no cérebro da IA com": {
+      "significado": "Sequência ensinada pelo treinador: d2d4 g8f6 c1f4 c7c5 e2e3 d8b6",
+      "lances_uci": [
+        "d2d4",
+        "g8f6",
+        "c1f4",
+        "c7c5",
+        "e2e3",
+        "d8b6"
+      ],
+      "lado": "ambos",
+      "aprendida_em": "2026-12-09 21:03:30"
+    },
+    "Defesa Agressiva Contra Inglesa no cérebro": {
+      "significado": "Sequência ensinada pelo treinador: c2c4 e7e5 b1c3 g8f6",
+      "lances_uci": [
+        "c2c4",
+        "e7e5",
+        "b1c3",
+        "g8f6"
+      ],
+      "lado": "ambos",
+      "aprendida_em": "2026-12-09 21:03:52"
     }
   },
   "notas_professor": []
