@@ -1,25 +1,30 @@
 {
-  "geracao": 9,
-  "horas_simuladas_totais": 235.0,
-  "partidas_treinadas": 9400,
+  "geracao": 10,
+  "horas_simuladas_totais": 335.0,
+  "partidas_treinadas": 13400,
   "regras_ensinadas": [
     {
       "nome": "Movimento das Peças",
       "descricao": "A regra básica de movimento das peças é a seguinte: o rei pode se mover uma casella em qualquer direção (norte, sul, leste ou oeste), enquanto as outras peças podem se mover de acordo com as seguintes regras:\n\n- Os cavalos podem se mover em L-shape.\n- Os bispos podem se mover qualquer número de casellas em uma direção, sempre em linhas paralelas.\n- As damas podem se mover qualquer número de casellas em uma direção, sempre em linhas paralelas.\n- Os peões podem se mover uma casella em uma direção, mas podem se mover duas casellas em sua primeira movimentação.\n- O rei não pode se mover em uma casella que está sob ameaça.",
       "data": "2026-12-09 00:40:53"
+    },
+    {
+      "nome": "DNA Mikhail Tal",
+      "descricao": "Ensina e grava o Gambito Escoces com os lances e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f1c4; Siciliana Aberta do Tal com os lances e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6 c1g5; Ataque Tal na Caro-Kann com os lances e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6 h2h4; Ataque Contra Francesa com os",
+      "data": "2026-12-09 21:26:41"
     }
   ],
   "pesos_recompensa": {
     "lance_legal": 1.0,
     "penalidade_lance_ilegal": -1.5,
     "captura": 0.5,
-    "xeque": 1.0,
-    "xeque_mate": 2.0,
-    "ataque_rei": 1.0,
-    "sacrificio_ativo": 1.0,
-    "controle_centro": 1.0,
-    "desenvolvimento": 1.0,
-    "vitoria": 10.0,
+    "xeque": 4.5,
+    "xeque_mate": 12.0,
+    "ataque_rei": 7.0,
+    "sacrificio_ativo": 6.0,
+    "controle_centro": 2.5,
+    "desenvolvimento": 3.5,
+    "vitoria": 15.0,
     "derrota": -10.0
   },
   "aberturas": {
@@ -89,6 +94,111 @@
       ],
       "lado": "ambos",
       "aprendida_em": "2026-12-09 21:03:52"
+    },
+    "Gambito Escoces": {
+      "significado": "Ensina e grava o Gambito Escoces com os lances e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f1c4",
+      "lances_uci": [
+        "e2e4",
+        "e7e5",
+        "g1f3",
+        "b8c6",
+        "d2d4",
+        "e5d4",
+        "f1c4"
+      ],
+      "lado": "ambos",
+      "aprendida_em": "2026-12-09 21:26:41"
+    },
+    "Siciliana Aberta do Tal": {
+      "significado": "Siciliana Aberta do Tal com os lances e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6 c1g5",
+      "lances_uci": [
+        "e2e4",
+        "c7c5",
+        "g1f3",
+        "d7d6",
+        "d2d4",
+        "c5d4",
+        "f3d4",
+        "g8f6",
+        "b1c3",
+        "a7a6",
+        "c1g5"
+      ],
+      "lado": "ambos",
+      "aprendida_em": "2026-12-09 21:26:41"
+    },
+    "Ataque Tal na Caro-Kann": {
+      "significado": "Ataque Tal na Caro-Kann com os lances e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6 h2h4",
+      "lances_uci": [
+        "e2e4",
+        "c7c6",
+        "d2d4",
+        "d7d5",
+        "b1c3",
+        "d5e4",
+        "c3e4",
+        "c8f5",
+        "e4g3",
+        "f5g6",
+        "h2h4"
+      ],
+      "lado": "ambos",
+      "aprendida_em": "2026-12-09 21:26:41"
+    },
+    "Ataque Contra Francesa": {
+      "significado": "Ataque Contra Francesa com os lances e2e4 e7e6 d2d4 d7d5 b1c3 g8f6 c1g5",
+      "lances_uci": [
+        "e2e4",
+        "e7e6",
+        "d2d4",
+        "d7d5",
+        "b1c3",
+        "g8f6",
+        "c1g5"
+      ],
+      "lado": "ambos",
+      "aprendida_em": "2026-12-09 21:26:41"
+    },
+    "Defesa Benoni Moderna": {
+      "significado": "Defesa Benoni Moderna com os lances d2d4 g8f6 c2c4 c7c5 d4d5 e7e6 b1c3 e6d5 c4d5 d7d6",
+      "lances_uci": [
+        "d2d4",
+        "g8f6",
+        "c2c4",
+        "c7c5",
+        "d4d5",
+        "e7e6",
+        "b1c3",
+        "e6d5",
+        "c4d5",
+        "d7d6"
+      ],
+      "lado": "ambos",
+      "aprendida_em": "2026-12-09 21:26:41"
+    },
+    "Defesa Contra Londres": {
+      "significado": "Defesa Contra Londres com os lances d2d4 g8f6 c1f4 c7c5 e2e3 d8b6",
+      "lances_uci": [
+        "d2d4",
+        "g8f6",
+        "c1f4",
+        "c7c5",
+        "e2e3",
+        "d8b6"
+      ],
+      "lado": "ambos",
+      "aprendida_em": "2026-12-09 21:26:41"
+    },
+    "Defesa Agressiva Contra Inglesa": {
+      "significado": "Defesa Agressiva Contra Inglesa com os lances c2c4 e7e5 b1c3 g8f6",
+      "lances_uci": [
+        "c2c4",
+        "e7e5",
+        "b1c3",
+        "g8f6"
+      ],
+      "lado": "ambos",
+      "aprendida_em": "2026-12-09 21:26:41"
     }
   },
   "notas_professor": []

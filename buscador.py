@@ -1,12 +1,12 @@
-"""Buscador Tático — MODO MAGO DE RIGA (Mikhail Tal).
+"""Buscador Tático — MODO MAGO DE RIGA (Mikhail Tal Calibrado).
 
 Combina:
 1. Livro de aberturas aprendido em memoria/conhecimento.json
 2. Busca Alfa-Beta em profundidade 3 + extensão em xeques + Quiescence Search
-3. Avaliação estilo Mikhail Tal:
+3. Avaliação estilo Mikhail Tal calibrada:
    - Evita trocas de Damas para fugir de finais entediantes
-   - Bônus não-linear quando 2+ peças cercam o rei inimigo (viabiliza sacrifícios reais)
-   - Premia escudo de peões inimigo rasgado, rei preso no centro e colunas abertas
+   - Sacrifícios só acontecem quando há peças suficientes no ataque (ex.: Dama + peças menores),
+     evitando entregar Torre ou Bispo de graça sem compensação real
    - Contempt ativo: recusa empates passivos por repetição para buscar complicações
 """
 import time
@@ -27,13 +27,12 @@ VALOR_PECA = {
     chess.KING: 20000,
 }
 
-# Peso ofensivo de cada peça ao atacar a zona do rei adversário
 PESO_ATAQUE_PECA = {
-    chess.PAWN: 1.0,
-    chess.KNIGHT: 2.6,
-    chess.BISHOP: 2.6,
-    chess.ROOK: 3.2,
-    chess.QUEEN: 4.5,
+    chess.PAWN: 0.8,
+    chess.KNIGHT: 2.2,
+    chess.BISHOP: 2.2,
+    chess.ROOK: 2.8,
+    chess.QUEEN: 4.0,
     chess.KING: 0.0,
 }
 
@@ -137,11 +136,11 @@ def buscar_lance_no_livro(
 
 
 def _intensidade_tal(pesos: Dict[str, float]) -> float:
-    """Escala a agressividade de 1.0 (padrão) até 2.4 conforme as regras do Tal gravadas."""
+    """Escala a agressividade de 1.0 até 1.65 (sacrifícios calculados, nunca suicídio)."""
     ataque = max(0.0, pesos.get("ataque_rei", 1.0))
     sacrificio = max(0.0, pesos.get("sacrificio_ativo", 1.0))
-    bruto = 1.0 + 0.14 * (ataque + sacrificio)
-    return min(2.4, max(1.0, bruto))
+    bruto = 1.0 + 0.06 * (ataque + sacrificio)
+    return min(1.65, max(1.0, bruto))
 
 
 def avaliar_posicao(
@@ -149,13 +148,13 @@ def avaliar_posicao(
     pesos: Dict[str, float],
     cor_ia: bool,
 ) -> float:
-    """Avalia a posição em centipawns com DNA ofensivo do Mikhail Tal."""
+    """Avalia a posição em centipawns com DNA ofensivo calibrado do Mikhail Tal."""
     if board.is_checkmate():
         return -100000.0 if board.turn == cor_ia else 100000.0
     if board.is_stalemate() or board.is_insufficient_material():
-        return -50.0  # Contempt: foge de empates chatos
+        return -45.0
     if board.can_claim_threefold_repetition():
-        return -70.0  # Recusa repetir lances para buscar ataque
+        return -65.0
 
     cor_inimigo = not cor_ia
     fator_tal = _intensidade_tal(pesos)
@@ -179,13 +178,13 @@ def avaliar_posicao(
             if piece.piece_type == chess.QUEEN:
                 inimigo_tem_dama = True
 
-    # 1) Evita trocar Damas no meio-jogo (mantém o tabuleiro vivo para caçar o rei!)
+    # 1) Evita trocar Damas no meio-jogo
     if not ia_tem_dama and not inimigo_tem_dama and len(pecas) >= 12:
-        score -= 65.0 * fator_tal
+        score -= 55.0 * fator_tal
     elif ia_tem_dama and inimigo_tem_dama:
-        score += 20.0 * fator_tal
+        score += 18.0 * fator_tal
 
-    # 2) Ataque coordenado à zona do Rei inimigo (crescimento não-linear: 3+ peças justificam sacrifício!)
+    # 2) Ataque coordenado à zona do Rei inimigo (exige 3+ peças para bônus alto de sacrifício)
     rei_inimigo = board.king(cor_inimigo)
     if rei_inimigo is not None:
         zona_rei = [rei_inimigo] + [
@@ -201,13 +200,14 @@ def avaliar_posicao(
                     forca_ataque += PESO_ATAQUE_PECA[p.piece_type]
                     pecas_atacantes.add(att_sq)
 
-        if len(pecas_atacantes) >= 2:
-            # Bônus explosivo estilo Tal quando múltiplas peças cercam o rei adversário
-            score += (forca_ataque ** 1.38) * 7.5 * fator_tal
+        if len(pecas_atacantes) >= 3:
+            score += (forca_ataque ** 1.25) * 4.5 * fator_tal
+        elif len(pecas_atacantes) == 2:
+            score += forca_ataque * 5.0 * fator_tal
         elif forca_ataque > 0:
-            score += forca_ataque * 6.0 * fator_tal
+            score += forca_ataque * 2.5 * fator_tal
 
-        # 3) Escudo de peões do rei inimigo destruído (premia sacrifícios em f7/g7/h7!)
+        # 3) Escudo de peões do rei inimigo rasgado (só dá bônus alto se IA ainda tem Dama)
         if ia_tem_dama:
             rk = chess.square_rank(rei_inimigo)
             fk = chess.square_file(rei_inimigo)
@@ -223,21 +223,19 @@ def avaliar_posicao(
                         if pe and pe.color == cor_inimigo and pe.piece_type == chess.PAWN:
                             peoes_escudo += 1
                 buracos = 3 - peoes_escudo
-                score += buracos * 28.0 * fator_tal
+                score += buracos * 16.0 * fator_tal
 
-            # 4) Rei inimigo preso no centro (d, e) sem rocar
             if fk in (3, 4) and ((cor_inimigo == chess.BLACK and rk == 7) or (cor_inimigo == chess.WHITE and rk == 0)):
-                score += 38.0 * fator_tal
+                score += 28.0 * fator_tal
 
-            # 5) Torres/Dama da IA em colunas abertas mirando o rei inimigo
             for sq, p in pecas.items():
                 if p.color == cor_ia and p.piece_type in (chess.ROOK, chess.QUEEN):
                     if abs(chess.square_file(sq) - fk) <= 1:
-                        score += 22.0 * fator_tal
+                        score += 14.0 * fator_tal
 
-    # 6) Bônus por manter a iniciativa com xeque
+    # 4) Iniciativa com xeque
     if board.is_check():
-        bonus_xeque = 32.0 * fator_tal
+        bonus_xeque = 24.0 * fator_tal
         score += bonus_xeque if board.turn != cor_ia else -bonus_xeque
 
     return score
@@ -253,7 +251,7 @@ def _pontuar_ordem_lance(
     if mv.promotion == chess.QUEEN:
         score += 9500.0
     if board.gives_check(mv):
-        score += 3200.0  # Prioriza calcular xeques e sacrifícios com xeque primeiro!
+        score += 3200.0
     if board.is_capture(mv):
         vitima = board.piece_at(mv.to_square)
         atacante = board.piece_at(mv.from_square)
@@ -387,9 +385,9 @@ def escolher_melhor_lance(
     conhecimento: Dict[str, Any],
     profundidade: int = 3,
     usar_livro: bool = True,
-    tempo_max_seg: float = 2.5,
+    tempo_max_seg: float = 3.5,
 ) -> Tuple[chess.Move | None, str]:
-    """Escolhe o melhor lance no Modo Mago de Riga (Alfa-Beta + Quiescence + Extensão de Xeque)."""
+    """Escolhe o melhor lance no Modo Mago de Riga (Alfa-Beta d=3 + Quiescence)."""
     if board.is_game_over():
         return None, "fim"
 
@@ -435,7 +433,7 @@ def escolher_melhor_lance(
             melhor_valor = val
             melhor_lance = mv
 
-        if idx >= 10 and (time.time() - inicio) > tempo_max_seg:
+        if idx >= 12 and (time.time() - inicio) > tempo_max_seg:
             break
 
     return melhor_lance, f"tal_d{profundidade} ({melhor_valor / 100.0:+.2f})"
